@@ -1,9 +1,10 @@
 """Japanese speech (vendored Irodori-TTS inference).
 
 The loudness test needs only torch. The golden tests run the real model and skip unless
-torch, the Irodori-TTS-v5-Small weights, the DACVAE codec and the text-encoder config are
-already in the Hugging Face cache (nothing is downloaded), and a GPU (MPS or CUDA) is
-available.
+torch, the Irodori-TTS-v5-Small weights and samples and the DACVAE codec are already in the
+Hugging Face cache (nothing is downloaded), and a GPU (MPS or CUDA) is available. The v5
+checkpoint embeds its text-encoder config, so the text encoder's own repository is not
+needed.
 
 The golden values come from the upstream reference implementation (Aratako/Irodori-TTS at
 the commit in ``irodori.UPSTREAM_COMMIT``) on Apple Silicon MPS, FP32, torch 2.10.0, with
@@ -28,8 +29,6 @@ torch = pytest.importorskip("torch")
 MODEL_REPO = "Aratako/Irodori-TTS-v5-Small"
 MODEL_REVISION = "4d96f8a7c51ae62c70b89ee34b735e521eb074c6"
 CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
-TEXT_ENCODER_REPO = "sbintuitions/modernbert-ja-310m"
-TEXT_ENCODER_REVISION = "77675fc96a7e445e982e2ba90246b816efc74ec6"
 SR = 48000
 
 
@@ -133,8 +132,7 @@ def outputs():
         pytest.skip("needs MPS or CUDA")
     checkpoint = _cached(MODEL_REPO, "model.safetensors", MODEL_REVISION)
     needed = [checkpoint, _cached(MODEL_REPO, "tokenizer/tokenizer.json", MODEL_REVISION),
-              _cached(CODEC_REPO, "weights.pth"),
-              _cached(TEXT_ENCODER_REPO, "config.json", TEXT_ENCODER_REVISION)]
+              _cached(CODEC_REPO, "weights.pth")]
     samples = {name: _cached(MODEL_REPO, name, MODEL_REVISION)
                for name in ("samples/clone_ref1.wav", "samples/continuation_prefix.wav")}
     if None in needed or None in samples.values():

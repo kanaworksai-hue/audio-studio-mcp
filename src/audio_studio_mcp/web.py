@@ -46,8 +46,10 @@ STATIC_DIR = Path(__file__).with_name("static")
 AUDIO_EXTS = {".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac", ".mp3": "audio/mpeg"}
 # Tools the page may queue. edit/process read `input_audio`; from the page that
 # must be an audio file directly inside OUTPUT_DIR (see resolve_input).
-JOB_TOOLS = {"generate_audio", "edit_audio", "process_audio", "generate_song"}
+JOB_TOOLS = {"generate_audio", "edit_audio", "process_audio", "generate_song", "generate_speech", "voices"}
 INPUT_TOOLS = {"edit_audio", "process_audio"}
+# Speech tools take reference audio; from the page it must also be in OUTPUT_DIR.
+SPEECH_TOOLS = {"generate_speech", "voices"}
 MAX_FINISHED_JOBS = 200
 MAX_PEAKS = 20000
 MAX_BODY = 1 << 20  # bytes; a job request is a few hundred
@@ -181,6 +183,8 @@ class JobQueue:
                 if job.tool in INPUT_TOOLS and resolve_input(job.arguments.get("input_audio")) is None:
                     # checked at submit time; the file may have been replaced since
                     raise ValueError("input_audio must be an audio file in the output folder")
+                if job.tool in SPEECH_TOOLS:
+                    _speech_arguments(job.tool, job.arguments)  # files may have changed while queued
                 if job.tool == "generate_song":
                     job.result = await server.run_song_job(job)
                     job.phase = "done"
@@ -304,11 +308,12 @@ def _search_text(e: dict) -> str:
     sf = m.get("sound_fields")
     parts = [e["file"], m.get("title"), m.get("prompt"), m.get("prompt_used"),
              m.get("original_idea"), m.get("audio_type"), m.get("kind"), m.get("seed"),
+             m.get("text"), m.get("voice"), m.get("voice_caption"), m.get("style_caption"),
              *(sf.values() if isinstance(sf, dict) else [])]
     return " ".join(str(p) for p in parts if p is not None and p != "").lower()
 
 
-LIBRARY_KINDS = ("music", "instrument", "sfx", "song", "edit", "process")
+LIBRARY_KINDS = ("music", "instrument", "sfx", "song", "speech", "edit", "process")
 
 
 def _kind_matches(e: dict, kind: str) -> bool:
@@ -318,6 +323,8 @@ def _kind_matches(e: dict, kind: str) -> bool:
         return k.startswith("edit")
     if kind == "process":
         return k == "process"
+    if kind == "speech":
+        return k == "speech"
     return m.get("audio_type") == kind and k != "process"
 
 
@@ -475,6 +482,55 @@ class LocalOnly:
         return await self.app(scope, receive, send_with_headers)
 
 
+_cuda: bool | None = None
+
+
+def _cuda_available() -> bool:
+    """Windows speech runs on CUDA; checked once (importing torch takes a moment)."""
+    global _cuda
+    if _cuda is None:
+        try:
+            import torch
+            _cuda = bool(torch.cuda.is_available())
+        except (ImportError, OSError, RuntimeError):
+            _cuda = False
+    return _cuda
+
+
+def _speech_status() -> dict:
+    """What the Speech page needs: platform support, the tiers this platform has,
+    which are installed (accepted terms + files present; generation verifies the
+    hashes), what `auto` and calls without `precision` use, and the saved voices."""
+    from . import runtime, speech_setup
+    from .speech import service as speech_service, voices
+
+    command = f"{runtime.run_command()} speech-setup"
+    base = {"supported": False, "setup_command": command, "tiers": [], "installed": [], "auto": None,
+            "default": None, "env": None, "env_error": None, "voices": [], "loaded": False}
+    try:
+        mac = speech_setup._mac()
+        auto = speech_setup.resolve_precision("auto")
+    except (RuntimeError, ValueError):
+        return base
+    if not mac and not _cuda_available():
+        return base
+    tiers = [tier for tier in speech_setup.TIERS if mac or tier != "8bit"]
+    installed = [tier for tier in tiers if speech_setup.installed(tier)]
+    try:
+        names = voices.list_names()
+    except Exception:  # an unreadable voice file must not take the whole page offline
+        names = []
+    env = os.environ.get("AUDIO_STUDIO_SPEECH_PRECISION", "auto")
+    default, env_error = auto, None
+    try:  # what a call without `precision` uses
+        default = speech_setup.resolve_precision(None)
+    except ValueError as e:
+        env_error = f"AUDIO_STUDIO_SPEECH_PRECISION: {e}"
+    return {**base, "supported": True, "tiers": tiers, "installed": installed, "auto": auto,
+            "default": default, "env": None if env == "auto" else env, "env_error": env_error,
+            "voices": names, "loaded": speech_service.loaded()}
+
+
 async def api_status(_: Request) -> Response:
     b = server.get_backend()
     backend = songs.song_backend()
@@ -493,6 +549,7 @@ async def api_status(_: Request) -> Response:
     problem = songs.runtime_problem(songs.binary_path(backend), backend) if backend and not preflight_error else None
     installed = (songs.installed_profiles(songs.model_dir(), (high, fast))
                  if backend and not (preflight_error or problem) else set())
+    speech_status = await asyncio.to_thread(_speech_status)
     return JSONResponse({
         "version": __version__, "backend": b.name, "model": b.model_label,
         "loaded": bool(b.loaded()), "max_seconds": b.max_seconds, "sample_rate": b.sample_rate,
@@ -503,6 +560,7 @@ async def api_status(_: Request) -> Response:
                   "runtime_missing": bool(problem) and not songs.binary_path(backend).exists(),
                   "installed_modes": {"auto": bool(installed), "fast": fast.id in installed,
                                       "quality": high.id in installed}},
+        "speech": speech_status,
     })
 
 
@@ -529,6 +587,41 @@ async def _json_body(request: Request) -> dict:
     return body
 
 
+class BadField(ValueError):
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def _references_in_output(refs: Any, field: str) -> list[str]:
+    clips = [refs] if isinstance(refs, str) else refs
+    resolved = [resolve_input(c) for c in clips] if isinstance(clips, list) and clips else [None]
+    if any(r is None for r in resolved):
+        raise BadField(field, f"{field} must be audio files in the output folder")
+    return [str(r) for r in resolved]
+
+
+def _speech_arguments(tool: str, arguments: dict) -> dict:
+    """From the page, reference audio and replay sources are files in OUTPUT_DIR
+    (as for edit/process), and so are the references a replayed recording names;
+    `voices` may only save (list/delete have their own routes)."""
+    if tool == "voices" and arguments.get("action") != "save":
+        raise BadField("action", "only saving a voice is queued; use /api/voices to list or delete")
+    refs = arguments.get("reference_audio")
+    if refs is not None:
+        arguments = {**arguments, "reference_audio": _references_in_output(refs, "reference_audio")}
+    replay = arguments.get("replay_from")
+    if replay is not None:
+        src = resolve_input(replay.removesuffix(".json") if isinstance(replay, str) else replay)
+        if src is None:
+            raise BadField("replay_from", "replay_from must be a speech WAV in the output folder")
+        recorded = _read_meta(src.with_name(src.name + ".json")) or {}
+        if recorded.get("reference_audio"):  # the replay reads these again
+            _references_in_output(recorded["reference_audio"], "replay_from")
+        arguments = {**arguments, "replay_from": str(src)}
+    return arguments
+
+
 async def api_jobs_create(request: Request) -> Response:
     try:
         body = await _json_body(request)
@@ -545,6 +638,11 @@ async def api_jobs_create(request: Request) -> Response:
             return _err(422, "input_audio must be an audio file in the output folder",
                         fields=[{"field": "input_audio", "message": "not a file in the output folder"}])
         arguments = {**arguments, "input_audio": str(src)}
+    if tool in SPEECH_TOOLS:
+        try:
+            arguments = _speech_arguments(tool, arguments)
+        except BadField as e:
+            return _err(422, str(e), fields=[{"field": e.field, "message": str(e)}])
     errors = validate_arguments(tool, arguments)
     if errors:
         msg = "; ".join(f"{e['field']}: {e['message']}" for e in errors)
@@ -587,6 +685,29 @@ async def api_job(request: Request) -> Response:
     if job is None:
         return _err(404, "no such job")
     return JSONResponse(jobs.view(job))
+
+
+async def api_voices(_: Request) -> Response:
+    try:
+        r = _tool_result(await server.server.call_tool("voices", {"action": "list"}))
+    except ToolError as e:
+        return _err(500, str(e))
+    return JSONResponse(r)
+
+
+async def api_voice_delete(request: Request) -> Response:
+    try:
+        body = await _json_body(request)
+    except ValueError as e:
+        return _err(400, str(e))
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return _err(400, "name is required")
+    try:
+        r = _tool_result(await server.server.call_tool("voices", {"action": "delete", "name": name}))
+    except ToolError as e:
+        return _err(404, str(e))
+    return JSONResponse(r)
 
 
 async def api_library(request: Request) -> Response:
@@ -671,6 +792,8 @@ API_ROUTES = [
     Route("/api/jobs", api_jobs_list, methods=["GET"]),
     Route("/api/jobs/{job_id}", api_job, methods=["GET"]),
     Route("/api/jobs/{job_id}/cancel", api_job_cancel, methods=["POST"]),
+    Route("/api/voices", api_voices, methods=["GET"]),
+    Route("/api/voices/delete", api_voice_delete, methods=["POST"]),
     Route("/api/library", api_library, methods=["GET"]),
     Route("/api/library/{name:path}", api_library_item, methods=["GET"]),
     Route("/api/audio/{name:path}", api_audio, methods=["GET", "HEAD"]),

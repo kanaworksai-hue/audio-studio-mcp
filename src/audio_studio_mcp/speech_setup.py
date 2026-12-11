@@ -129,6 +129,21 @@ def paths_for(precision: str) -> tuple[Path, Path, Path]:
         raise RuntimeError(f"Speech {tier} is unavailable ({exc}). Run speech-setup --precision {tier}.") from exc
 
 
+def installed(tier: str) -> bool:
+    """Cheap check for status displays: the terms receipt matches and the files
+    exist. paths_for() verifies the SHA-256 before every model load."""
+    try:
+        record = json.loads(_receipt(tier).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(record, dict) or record.get("accepted") != _identity(tier):
+        return False
+    files = [_path(asset) for asset in ASSETS]
+    if _mac() and tier != "fp32":
+        files.append(_root() / f"model-{tier}.safetensors")
+    return all(f.is_file() for f in files)
+
+
 def _install_asset(asset, stage):
     from huggingface_hub import hf_hub_download
 

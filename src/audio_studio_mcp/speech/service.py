@@ -36,6 +36,10 @@ def _release(epoch=None):
     return True
 
 
+def loaded() -> bool:
+    return _model is not None
+
+
 def release():
     """May be called by another model's owner while it holds the GPU lease."""
     return _pool.submit(_release).result() if _model is not None else False

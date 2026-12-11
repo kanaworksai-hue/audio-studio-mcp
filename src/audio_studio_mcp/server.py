@@ -537,7 +537,7 @@ async def voices(
     return await _speech_job(speech_setup.resolve_precision(precision), save)
 
 
-@_tool
+@_tool(meta=chat_player.UI_META)
 async def generate_speech(
     text: str = "",
     voice: str | None = None,

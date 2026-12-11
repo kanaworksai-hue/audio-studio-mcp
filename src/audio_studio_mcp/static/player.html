@@ -177,6 +177,7 @@ const DECODED_BUDGET_SEC = 900;  // decoded audio kept at once (~300 MB stereo);
 const STRINGS = {
   en: {
     "type.song": "Song",
+    "type.speech": "Speech", "work.speech": "Generating speech on this computer…",
     "song.limit": "Reached the maximum length",
     "song.cancel": "Cancel song",
     "song.pollHint": "Check job {id} with song_status.",
@@ -225,6 +226,7 @@ const STRINGS = {
   },
   ja: {
     "type.song": "楽曲",
+    "type.speech": "音声", "work.speech": "このパソコンで音声を生成しています…",
     "song.limit": "長さの上限に到達",
     "song.cancel": "生成をキャンセル",
     "song.pollHint": "song_status でジョブ {id} の進み具合を確認できます。",
@@ -273,6 +275,7 @@ const STRINGS = {
   },
   zh: {
     "type.song": "歌曲",
+    "type.speech": "语音", "work.speech": "正在本机生成语音…",
     "song.limit": "已达到时长上限",
     "song.cancel": "取消歌曲",
     "song.pollHint": "可用 song_status 查看任务 {id} 的进度。",
@@ -763,6 +766,7 @@ const UI = {
     const n = Host.ctx.toolInfo && Host.ctx.toolInfo.tool && Host.ctx.toolInfo.tool.name;
     if (n) return n;
     const r = this.result || {};
+    if (r.model_revision || this.args?.text) return "generate_speech";
     if (r.job_id || this.args?.lyrics || this.args?.replay_from) return "generate_song";
     if (r.candidates) return r.mode ? "edit_audio" : "generate_audio";
     if (r.steps && r.format) return "process_audio";
@@ -781,7 +785,8 @@ const UI = {
     const a = this.args || {}, m = (this.candidates[0] || this.rows[0] || {}).meta || {};
     const tool = this.toolName();
     const song = tool === "generate_song" || tool === "song_status";
-    const type = song ? "song" : a.audio_type || m.audio_type || "music";
+    const speech = tool === "generate_speech" || m.kind === "speech";
+    const type = song ? "song" : speech ? "speech" : a.audio_type || m.audio_type || "music";
     const given = a.title || m.title || this.result?.title;
     let title = given;
     if (!title) {
@@ -790,7 +795,7 @@ const UI = {
       else title = t(`type.${type}`);
     }
     $("title").textContent = title;
-    const promptText = a.style || a.prompt || m.prompt || [a.sound_source, a.sound_action, a.sound_material, a.sound_space].filter(Boolean).join(", ")
+    const promptText = (speech && (a.text || m.text)) || a.style || a.prompt || m.prompt || [a.sound_source, a.sound_action, a.sound_material, a.sound_space].filter(Boolean).join(", ")
       || (m.prompt_used || (this.result && this.result.prompt_used) || "").replace(/^TrackType:[^,]*,\s*(VocalType:[^,]*,\s*)?/, "");
     const sub = $("sub");
     sub.textContent = promptText || "";
@@ -802,6 +807,12 @@ const UI = {
     if (secs) facts.push(secs < 60 ? `${Number(secs).toFixed(secs < 10 ? 1 : 0)} s` : fmtClock(secs));
     if (song && this.result?.quantization) facts.push(`${this.result.model} · ${this.result.quantization}`);
     if (song && this.result?.end_reason === "duration_limit") facts.push(t("song.limit"));
+    if (speech) {
+      const voice = a.voice || m.voice || a.voice_caption || m.voice_caption;
+      if (voice) facts.push(voice);
+      const precision = this.result?.precision || m.precision;
+      if (precision) facts.push(precision);
+    }
     if (a.bpm || m.bpm) facts.push(`${a.bpm || m.bpm} BPM`);
     const n = this.candidates.length;
     if (n > 1) facts.push(t("versions", { n }));
@@ -850,7 +861,8 @@ const UI = {
     this.args = args || {};
     this.header();
     const tool = this.toolName();
-    if (!this.result) this.status(t(tool === "process_audio" ? "work.process" : tool === "edit_audio" ? "work.edit" : "work.generate"), { spin: true });
+    const work = { process_audio: "work.process", edit_audio: "work.edit", generate_speech: "work.speech" }[tool] || "work.generate";
+    if (!this.result) this.status(t(work), { spin: true });
   },
   onResult(res) {
     const text = ((res && res.content) || []).filter((b) => b.type === "text").map((b) => b.text).join("");
@@ -1081,6 +1093,7 @@ const UI = {
       return a;
     };
     if (tool === "process_audio" || tool === "generate_song" || tool === "song_status") return null;
+    if (tool === "generate_speech" && this.args && this.args.replay_from) return null;  // a replay repeats one seed
     if (this.args) return { tool, args: withSeed({ ...this.args, variations: 2 }) };
     if (tool !== "generate_audio") return null;
     const m = (this.candidates[0] || {}).meta || {};

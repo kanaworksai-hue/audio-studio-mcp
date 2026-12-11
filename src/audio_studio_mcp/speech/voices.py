@@ -120,7 +120,7 @@ def list_names():
         try:
             with np.load(path, allow_pickle=False) as data:
                 names.append(str(data["name"]))
-        except FileNotFoundError:
+        except Exception:  # deleted meanwhile, truncated or foreign: list the others
             continue
     return sorted(names)
 

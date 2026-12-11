@@ -95,20 +95,25 @@ def move_module(
 ) -> torch.nn.Module:
     """Move ``module`` to ``device`` and cast its floating-point parameters and buffers to
     ``dtype``. Tensors of other dtypes (token ids, masks, packed integer weights of a
-    quantized model) keep theirs, and the ``Parameter`` objects stay the same."""
-    module.to(device=device)
+    quantized model) keep theirs, and the ``Parameter`` objects stay the same.
+
+    Audio Studio MCP: each tensor is cast before it is moved (upstream moves the whole
+    module first). Casting a model loaded in FP32 after moving it left about 2 GB of
+    freed FP32 blocks held by the MPS allocator when loading in 16-bit."""
     with torch.no_grad():
         for param in module.parameters():
             if param.is_floating_point() and param.dtype != dtype:
-                param.data = param.data.to(device=device, dtype=dtype)
+                param.data = param.data.to(dtype=dtype).to(device=device)
                 if param.grad is not None:
-                    param.grad.data = param.grad.data.to(device=device, dtype=dtype)
+                    param.grad.data = param.grad.data.to(dtype=dtype).to(device=device)
+            elif param.device != device:
+                param.data = param.data.to(device=device)
         for child in module.modules():
             for name, buffer in child._buffers.items():
                 if buffer is None:
                     continue
                 if buffer.is_floating_point() and buffer.dtype != dtype:
-                    child._buffers[name] = buffer.to(device=device, dtype=dtype)
+                    child._buffers[name] = buffer.to(dtype=dtype).to(device=device)
                 elif buffer.device != device:
                     child._buffers[name] = buffer.to(device=device)
     return module

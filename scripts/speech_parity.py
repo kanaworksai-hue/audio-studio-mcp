@@ -6,7 +6,7 @@ implementation, then compare the waveforms. The upstream run needs its own envir
 dependencies installed); its SilentCipher watermark is switched off so that both sides
 produce unmarked audio.
 
-    # in the project environment
+    # in the project environment (on a Mac: uv sync --group speech-reference)
     python scripts/speech_parity.py run ours out/ours --device cuda
     # in the upstream environment
     python scripts/speech_parity.py run official out/official --device cuda --upstream ../Irodori-TTS

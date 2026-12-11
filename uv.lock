@@ -76,15 +76,13 @@ dependencies = [
     { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "pydantic" },
-    { name = "safetensors", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'win32'" },
+    { name = "safetensors", marker = "sys_platform == 'win32'" },
     { name = "sentencepiece", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "soundfile" },
     { name = "torch", version = "2.7.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "sys_platform == 'win32'" },
-    { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "torchaudio", version = "2.7.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "sys_platform == 'win32'" },
-    { name = "torchaudio", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "tqdm", marker = "sys_platform == 'win32'" },
-    { name = "transformers", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'win32'" },
+    { name = "transformers", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -113,6 +111,12 @@ mlx = [
 dev = [
     { name = "pytest" },
 ]
+speech-reference = [
+    { name = "safetensors", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "torchaudio", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "transformers", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -135,23 +139,19 @@ requires-dist = [
     { name = "pillow", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=10.0" },
     { name = "pillow", marker = "extra == 'mlx'", specifier = ">=10.0" },
     { name = "pydantic", specifier = ">=2" },
-    { name = "safetensors", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.7.0" },
     { name = "safetensors", marker = "sys_platform != 'darwin' and extra == 'cuda'", specifier = ">=0.7.0" },
     { name = "safetensors", marker = "sys_platform == 'win32'", specifier = ">=0.7.0" },
     { name = "sentencepiece", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.2" },
     { name = "sentencepiece", marker = "extra == 'mlx'", specifier = ">=0.2" },
     { name = "soundfile", specifier = ">=0.12" },
-    { name = "torch", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.10.0" },
     { name = "torch", marker = "(platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'cuda') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda')", specifier = "==2.7.1" },
     { name = "torch", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda') or (sys_platform == 'win32' and extra == 'cuda')", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu126" },
     { name = "torch", marker = "sys_platform == 'win32'", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu126" },
-    { name = "torchaudio", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.10.0" },
     { name = "torchaudio", marker = "(platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'cuda') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda')", specifier = "==2.7.1" },
     { name = "torchaudio", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda') or (sys_platform == 'win32' and extra == 'cuda')", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu126" },
     { name = "torchaudio", marker = "sys_platform == 'win32'", specifier = "==2.7.1", index = "https://download.pytorch.org/whl/cu126" },
     { name = "tqdm", marker = "sys_platform != 'darwin' and extra == 'cuda'", specifier = ">=4.67" },
     { name = "tqdm", marker = "sys_platform == 'win32'", specifier = ">=4.67" },
-    { name = "transformers", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=5.8.0" },
     { name = "transformers", marker = "sys_platform != 'darwin' and extra == 'cuda'", specifier = ">=5.8.0" },
     { name = "transformers", marker = "sys_platform == 'win32'", specifier = ">=5.8.0" },
 ]
@@ -159,6 +159,12 @@ provides-extras = ["mlx", "cuda"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
+speech-reference = [
+    { name = "safetensors", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.7.0" },
+    { name = "torch", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.10.0" },
+    { name = "torchaudio", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.10.0" },
+    { name = "transformers", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=5.8.0" },
+]
 
 [[package]]
 name = "cffi"

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import gpu
+from ..speech import service as speech
 
 
 @dataclass
@@ -83,6 +84,7 @@ class Backend(ABC):
         def job():
             try:
                 with gpu.lease():
+                    speech.release()
                     return self._generate(seeds, req)
             finally:
                 # Stamped on the executor thread, so an idle check queued behind
@@ -112,7 +114,11 @@ class Backend(ABC):
                 print("[audio-studio] models preloaded", file=sys.stderr)
 
         self._last_used = time.time()
-        self.executor.submit(self._gpu_call, self._preload).add_done_callback(report)
+        def preload_exclusive():
+            speech.release()
+            self._preload()
+
+        self.executor.submit(self._gpu_call, preload_exclusive).add_done_callback(report)
 
     def start_idle_reaper(self, minutes: float) -> None:
         """Free the models after `minutes` without a request (0 = never)."""

@@ -1,7 +1,7 @@
 """In-chat player (MCP Apps, `io.modelcontextprotocol/ui`).
 
 Clients that support MCP Apps (Claude Desktop, VS Code, Cursor, Goose, …)
-render the results of generate_audio / edit_audio / process_audio as a player
+render the results of generate_audio / edit_audio / process_audio / generate_speech as a player
 inside the chat: waveform, play / seek, A/B between candidates, loop, and
 buttons to pick, export or make more takes. The UI is one self-contained HTML
 document (static/player.html with static/wave.js inlined), served as the
@@ -64,7 +64,7 @@ EXPORT_PRESETS: dict[str, dict[str, Any]] = {
 _META_KEYS = ("kind", "title", "audio_type", "prompt", "prompt_used", "sound_fields", "bpm", "seconds",
               "negative_prompt", "cfg", "steps", "seed", "candidate", "variations", "strength", "region",
               "mode", "steps_done", "format", "sample_rate", "channels", "integrated_lufs", "peak_dbfs",
-              "input_audio")
+              "input_audio", "text", "voice", "voice_caption", "style_caption", "precision")
 
 
 # ── the UI resource ──────────────────────────────────────────────────────────

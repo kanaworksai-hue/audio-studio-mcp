@@ -40,6 +40,7 @@ from pydantic import AliasChoices, Field
 from . import __version__, chat_player, gpu, post, runtime, songs
 from .backends import Backend, GenerationRequest, create_backend, resolve_backend_name
 from .prompts import DEFAULT_SECONDS, INSTRUCTIONS, prepare_prompt, strip_prefix
+from .speech import service as speech, voices as voice_library
 
 # before anything imports huggingface_hub (it reads the cache location once)
 for _name in runtime.adopt_saved_hf_cache():
@@ -490,6 +491,122 @@ async def audio_preview(
     return await asyncio.to_thread(chat_player.preview, path, offset, format)
 
 
+SpeechPrecision = Literal["auto", "fp32", "16bit", "8bit"]
+
+
+def _reference_paths(reference_audio):
+    if reference_audio is None:
+        return []
+    clips = [reference_audio] if isinstance(reference_audio, str) else reference_audio
+    if not isinstance(clips, list) or not clips or not all(isinstance(p, str) and p for p in clips):
+        raise ValueError("reference_audio must be a path or a nonempty list of paths.")
+    return [_input_path(p) for p in clips]
+
+
+async def _speech_job(precision, operation):
+    backend = _backend
+    executor = backend.executor if backend is not None else None
+    return await asyncio.get_running_loop().run_in_executor(
+        executor, speech.run, backend, precision, IDLE_UNLOAD_MIN, operation)
+
+
+@_tool
+async def voices(
+    action: Literal["save", "list", "delete"],
+    name: str | None = None,
+    reference_audio: str | list[str] | None = None,
+    precision: SpeechPrecision | None = None,
+) -> dict:
+    """Save a speaker from one or more consented audio files (including generated WAVs),
+    list saved names, or delete a name. Save caches the codec latents for future speech calls.
+    References are normalized to −16 LUFS and may total up to 120 seconds."""
+    if action == "list":
+        return {"voices": await asyncio.to_thread(voice_library.list_names)}
+    if not name or not name.strip():
+        raise ValueError("A voice name is required.")
+    if action == "delete":
+        return await asyncio.to_thread(voice_library.delete, name)
+    from . import speech_setup
+    clips = _reference_paths(reference_audio)
+    if not clips:
+        raise ValueError("Saving a voice requires reference_audio.")
+
+    def save(model):
+        return voice_library.save(name, model.encode(voice_library.reference_wave(clips)))
+
+    return await _speech_job(speech_setup.resolve_precision(precision), save)
+
+
+@_tool(meta=chat_player.UI_META)
+async def generate_speech(
+    text: str = "",
+    voice: str | None = None,
+    reference_audio: str | list[str] | None = None,
+    voice_caption: str = "",
+    style_caption: str = "",
+    seed: _Seed = None,
+    variations: Annotated[int, Field(ge=1, le=4)] = 1,
+    precision: SpeechPrecision | None = None,
+    title: _Title = None,
+    replay_from: str | None = None,
+) -> dict:
+    """Generate 48 kHz Japanese speech with Irodori v5 Small. Begin with an English delivery
+    tag. Choose a saved voice, consented reference audio, or a voice caption. Style captions
+    and tags work with any voice. Replay a speech WAV or its sidecar from the output folder
+    with its recorded precision and seed. Run speech-setup before first use."""
+    from . import speech_setup
+    from .web import resolve_input
+
+    request = dict(text=text, voice=voice, voice_caption=voice_caption, style_caption=style_caption)
+    if replay_from:
+        source = resolve_input(replay_from.removesuffix(".json"))
+        recorded = (_load_sidecar(source) if source else None) or {}
+        if recorded.get("kind") != "speech" or recorded.get("model_revision") != speech_setup.MODEL[1]:
+            raise ValueError("Replay requires a speech output from this model revision.")
+        request = {key: recorded[key] for key in (*request, "reference_sha256")}
+        reference_audio, seed = recorded["reference_audio"], recorded["seed"]
+        precision, variations = recorded["precision"], 1
+    if not request["text"].strip():
+        raise ValueError("Provide Japanese text to generate.")
+    if sum(bool(v) for v in (request["voice"], reference_audio, request["voice_caption"].strip())) > 1:
+        raise ValueError("Choose only one of voice, reference_audio and voice_caption.")
+    clips = _reference_paths(reference_audio)
+    tier = speech_setup.resolve_precision(precision)
+    advisory = speech_setup.memory_advisory(tier)
+    seeds = _seeds(seed, variations)
+    stem, tail = _auto_stem(title, request["text"], seeds[0])
+
+    def generate(model):
+        paths = _out_paths(stem, tail=tail, count=variations)
+
+        def save(index, sd, wave, parts, ref_hash):
+            path = paths[index]
+            meta = {**request, "reference_sha256": ref_hash, "kind": "speech", "title": title,
+                    "model": speech_setup.MODEL[0], "model_revision": speech_setup.MODEL[1],
+                    "codec_revision": speech_setup.CODEC[1], "file": path.name, "precision": tier,
+                    "backend": "mlx" if sys.platform == "darwin" else "cuda", "sample_rate": 48000,
+                    "bit_depth": 24, "seconds": len(wave) / 48000, "seed": sd, "segments": parts,
+                    "steps": 40, "cfg": {"text": 3, "speaker": 5, "voice": 3, "style": 5, "tag": 5},
+                    "reference_audio": [str(p) for p in clips] or None,
+                    "created": datetime.now().isoformat(timespec="seconds")}
+            post.write(path, wave, 48000, "wav")
+            sidecar = post.write_sidecar(path, meta)
+            return {"path": str(path), "metadata": str(sidecar), "seed": sd, "seconds": meta["seconds"]}
+
+        try:
+            candidates = speech.synthesize(model, request, seeds, clips, save)
+        except BaseException:
+            for path in paths:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".wav.json").unlink(missing_ok=True)
+            raise
+        return {"candidates": candidates, "precision": tier, "model_revision": speech_setup.MODEL[1],
+                "sample_rate": 48000, "replay_from": candidates[0]["path"],
+                "warnings": [advisory] if advisory else []}
+
+    return await _speech_job(tier, generate)
+
+
 def _song_view(job) -> dict:
     from .web import jobs
 
@@ -568,6 +685,7 @@ async def run_song_job(job) -> dict:
     def work(path):
         with gpu.lease(job.cancel_event):
             job.phase = "checking"
+            speech.release()
             if backend is not None and backend.loaded():
                 backend.unload_for_song()
             return songs.generate(request, path, job.cancel_event, job.update_song, pinned=job.pinned_profile,
@@ -610,9 +728,13 @@ async def run_song_job(job) -> dict:
 @_tool
 async def unload_models() -> dict:
     """Free the ~5–7 GB of memory held by the loaded models now (they reload on the next call)."""
-    if _backend is None:
-        return {"unloaded": False}
-    return {"unloaded": await _backend.unload()}
+    def unload_speech():
+        with gpu.lease():
+            return speech.release()
+
+    was_speech = await asyncio.to_thread(unload_speech)
+    was_audio = await _backend.unload() if _backend is not None else False
+    return {"unloaded": was_speech or was_audio}
 
 
 def _port(text: str) -> int:
@@ -628,6 +750,9 @@ def main(argv: list[str] | None = None) -> None:
     if argv[:1] == ["setup"]:
         from . import firstrun
         sys.exit(firstrun.main(argv[1:]))
+    if argv[:1] == ["speech-setup"]:
+        from . import speech_setup
+        sys.exit(speech_setup.main(argv[1:]))
     if argv[:1] == ["song-setup"]:
         from . import song_setup
         sys.exit(song_setup.main(argv[1:]))
@@ -635,7 +760,8 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         prog="audio-studio-mcp", description=__doc__.split("\n")[0],
         epilog="First run: `audio-studio-mcp setup` downloads the Stable Audio 3 runtime and model "
-               "weights. Optional YuE2 song setup: `audio-studio-mcp song-setup --help`.")
+               "weights. Optional generators: speech-setup --help (Japanese speech), "
+               "song-setup --help (YuE2).")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--http", type=int, metavar="PORT",
                       help="serve streamable HTTP on 127.0.0.1:PORT instead of stdio (local only)")

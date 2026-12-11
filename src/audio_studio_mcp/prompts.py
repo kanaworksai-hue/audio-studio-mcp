@@ -62,6 +62,18 @@ to stop it. The WAV is stereo at 48 kHz. Song duration is an upper bound.
 To repeat a song with its recorded settings and seed, pass replay_from to
 generate_song with the song WAV path.
 
+For Japanese dialogue or narration, use generate_speech. Start text with a short
+English delivery cue such as [calm, measured narration]. Mark local spans with
+paired whisper, emphasis, soft, fast, slow, stress or forceful tags, for example
+<whisper>ここだけの話です。</whisper>. Write voice and style captions in Japanese.
+Use kana or ｜漢字《よみ》 for ambiguous readings, and spell out tricky counters,
+names and fractions when exact pronunciation matters. ¥1,980 is read as 1,980円.
+Use 16bit for finished work, fp32 for full precision, and 8bit on Mac for drafts
+or limited memory. Replay uses the precision and seed recorded with the WAV.
+Use reference voices only with explicit consent. Misleading impersonation and
+misinformation violate the model terms. Users are responsible for their use.
+A caption-designed voice may resemble a real person by chance.
+
 Stable Audio 3 prompting (official prompt guide + prompt-assistant rules):
 - Pick audio_type; the server adds the official prefix the model was trained on:
   music → "TrackType: Music, VocalType: Instrumental, ", instrument (solo/stem/loop)

@@ -52,6 +52,13 @@
           "default": "10",
           "format": "number",
           "isRequired": false
+        },
+        {
+          "name": "AUDIO_STUDIO_SPEECH_PRECISION",
+          "description": "Japanese speech precision: auto (default), fp32, 16bit or 8bit (8bit on Apple Silicon only)",
+          "default": "auto",
+          "choices": ["auto", "fp32", "16bit", "8bit"],
+          "isRequired": false
         }
       ]
     }

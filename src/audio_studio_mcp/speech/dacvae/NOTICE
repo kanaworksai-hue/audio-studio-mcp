@@ -1,0 +1,19 @@
+This directory contains code derived from DACVAE
+(https://github.com/facebookresearch/dacvae, commit
+414c20785fc3a28373073ea8ef7a1316eeeaca6e), Copyright (c) Meta Platforms, Inc.
+and affiliates, licensed under the Apache License, Version 2.0 (see LICENSE in
+this directory).
+
+Changes made for Audio Studio MCP:
+- Only the parts needed for inference are included: dacvae/nn/layers.py
+  (layers.py), dacvae/nn/bottleneck.py (bottleneck.py) and the encoder, decoder
+  and watermark-branch modules of dacvae/model/dacvae.py (model.py).
+- DAC and DACVAE are merged into one inference-only DACVAE class with the same
+  module tree and parameter names. The residual vector quantizer, the
+  descript-audiotools BaseModel / CodecMixin base classes (packaging,
+  chunked compress / decompress), the discriminator and the losses are left out.
+- DACVAE.load reads a weights.pth file with torch.load(weights_only=True)
+  instead of audiotools' BaseModel.load.
+- Imports are relative to this package.
+- The sibling mlx_codec.py ports the reference encoder and mono decoder to MLX,
+  with bounded temporal tiles and overlapped codec chunks.

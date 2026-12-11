@@ -26,6 +26,8 @@
 
 想做带人声的歌，可以使用可选模型 YuE2。输入歌词和曲风，就能在本机生成人声和伴奏。
 
+需要日语旁白或台词时，可以使用可选模型 Irodori-TTS。它可以用文字描述的声音、保存过的声音，或者经本人同意使用的真人声音，把文本读出来。
+
 <p align="center">
   <img src="docs/assets/demo-zh.png" alt="真实的 Claude Code 会话：一句话生成两个 lo-fi BGM 候选，并导出 Godot 用的无缝循环 OGG" width="820">
   <br><sub>真实会话（有删减）。Claude 把循环长度定成正好 11 小节，这样循环时节拍不会乱。</sub>
@@ -43,6 +45,7 @@
 </table>
 
 - **在聊天里直接试听：** 在 Claude Desktop 等支持 MCP Apps 的客户端里，结果会以播放器的形式出现在对话中。不用打开文件，就能对比版本、导出，或者让它再多生成几个。见[在聊天里试听](#-在聊天里试听)。
+- **日语语音合成：** 用 Irodori-TTS v5 在本机（MLX 或 CUDA）生成日语旁白、角色台词和游戏对白。可以用文字描述想要的声音，存下来反复使用。详见[语音合成指南（英文）](docs/speech-generation.md)。
 - **可复现：** 每个文件都带一个 `.json`，记录 prompt、seed 和参数。
 - **内置 prompt 指南：** 服务器会把官方 Stable Audio 3 的 prompt 格式告诉客户端，“来个吱呀作响的木门”这种说法会被改写成模型能理解的 prompt。
 - **结果和官方一致：** 在 Mac 上，同一个 seed 的输出和官方 `sa3` 命令行逐位相同；在 Windows 上直接调用官方的 Stable Audio 3 PyTorch API。
@@ -74,18 +77,20 @@ MP3 文件在 [`docs/samples/`](docs/samples)，prompt 和 seed 在 [`samples.js
 ```mermaid
 flowchart LR
     U["你<br/>“做一段温馨咖啡馆 BGM”"] --> C["Claude Code · Desktop<br/>Cursor · 任何 MCP 客户端"]
-    C -- "MCP" --> S["audio-studio-mcp<br/>生成 · 编辑 · 后期 · generate_song"]
+    C -- "MCP" --> S["audio-studio-mcp<br/>生成 · 编辑 · 后期<br/>generate_song · generate_speech"]
     S --> M["Stable Audio 3<br/>Apple Silicon 上的 MLX<br/>NVIDIA 显卡上的 PyTorch"]
     S --> Y["YuE2<br/>Metal / CUDA"]
+    S --> I["Irodori-TTS<br/>MLX / CUDA"]
     M --> F["WAV / OGG / FLAC + .json<br/>直接用于游戏和视频"]
     Y --> F
+    I --> F
 ```
 
 ## 🚀 快速开始
 
 只需要 [uv](https://docs.astral.sh/uv/) 0.9.20 或更新版本和 [ffmpeg](https://ffmpeg.org)。不用 clone 仓库：`uvx` 会下载并运行已发布的包。
 
-下面的步骤安装用于纯音乐和音效的 Stable Audio 3。要生成带人声的歌曲，按 [YuE2 安装指南（英文）](docs/song-generation.md#install-when-needed)运行 `song-setup`。
+下面的步骤安装用于纯音乐和音效的 Stable Audio 3。要生成带人声的歌曲，按 [YuE2 安装指南（英文）](docs/song-generation.md#install-when-needed)运行 `song-setup`。要使用日语语音合成，运行[下文](#可选启用日语语音合成)介绍的 `speech-setup`。
 
 | | macOS | Windows |
 |---|---|---|
@@ -182,17 +187,41 @@ uvx --python 3.11 --torch-backend cu126 audio-studio-mcp song-setup
 
 运行对应平台的命令，按提示阅读模型条款。在同一条命令末尾加 `--check`，可以检查运行时、权重和设备是否就绪，检查过程无需下载。MCP 服务器只需注册一次，两个模型都可以使用。
 
+### 可选：启用日语语音合成
+
+日语语音合成用的是 Irodori-TTS v5 Small（MIT 许可证），支持 Apple Silicon 的 Mac，以及配备 NVIDIA CUDA 显卡的 Windows。不需要先安装 Stable Audio 3 或 YuE2。先检查本机环境和已安装的文件，这一步不会下载任何东西：
+
+```bash
+# macOS
+uvx --python 3.11 audio-studio-mcp speech-setup --check
+```
+
+```powershell
+# Windows
+uvx --python 3.11 --torch-backend cu126 audio-studio-mcp speech-setup --check
+```
+
+然后去掉 `--check` 再运行同一条命令。setup 会打印模型的伦理使用限制，只有输入 `yes` 才会安装。下载量约 5.2 GB。精度选 Auto 时用 16-bit，内存不足 16 GB 的 Mac 上用 8-bit；想自己指定就加 `--precision`（`fp32`、`16bit`，Mac 上还可以用 `8bit`）。精度、内存和磁盘空间的说明见[语音合成指南（英文）](docs/speech-generation.md)。MCP 服务器不用重新注册。
+
+> [!IMPORTANT]
+> [Irodori-TTS v5 Small 的模型卡](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md)规定了以下四条伦理使用限制，setup 会要求你同意：
+> 1. 未经本人明确同意，不得克隆或冒充任何人的声音。
+> 2. 不得制作深度伪造或合成语音来误导他人或传播虚假信息。
+> 3. 根据文本或描述生成的声音可能碰巧与真实人物相似。模型并不是为了模仿特定人物而训练的。
+> 4. 开发者对任何滥用概不负责。使用者须自行遵守所在地的法律法规。
+
 > [!TIP]
 > **让 AI 帮你装。** 把这句话贴给 Claude Code：
 > *“按照 Audio Studio MCP 服务器（https://github.com/kanaworksai-hue/audio-studio-mcp）的 README（包括写给 AI agent 的说明）安装它。”*
 >
-> 如果还需要生成人声歌曲，在请求里注明。
+> 如果还需要生成人声歌曲或日语语音，在请求里注明。
 >
 > **写给 AI agent 的说明：**
 > - 用户需要不含人声的 BGM 或音效时，运行对应平台的 `setup -y` 安装 Stable Audio 3。给模型下载留足时间。
 > - 在 Windows 上，下载 Stable Audio 3 权重时，用户需要登录自己的 Hugging Face 账号。如果 setup 打印登录步骤后停止，请把步骤转告用户，等用户说完成后再运行 setup。不要让用户把 token 贴到聊天里。
 > - 用户需要人声歌曲时，先在对应平台的 `song-setup` 命令末尾加上 `--check`，再执行命令。如果需要安装 YuE2，把模型条款和下载大小告诉用户。非交互安装时，等用户接受 YuE2 条款后再加 `--accept-license`。安装完成后再运行一次 `--check`。
-> - 无论使用哪种模型，MCP 服务都只需注册一次。 BGM 和音效用 `generate_audio`。人声歌曲用 `generate_song`，传入原歌词和曲风，再用返回的任务 ID 调用 `song_status`，直到状态为 `done`、`error` 或 `cancelled`。状态为 `done` 时可获取 WAV。
+> - 用户需要日语语音时，先运行对应平台的 `speech-setup` 命令，末尾加上 `--check`。如果需要安装，把 `speech-setup` 打印的伦理使用限制和下载大小告诉用户。不得替用户表示同意：只有用户本人读过这些限制并明确同意后，才能加 `--accept-terms`。安装完成后再运行一次 `--check`。
+> - 无论使用哪种模型，MCP 服务都只需注册一次。 BGM 和音效用 `generate_audio`。人声歌曲用 `generate_song`，传入原歌词和曲风，再用返回的任务 ID 调用 `song_status`，直到状态为 `done`、`error` 或 `cancelled`。状态为 `done` 时可获取 WAV。日语语音用 `generate_speech`，文本开头加上 `[calm, measured narration]` 这样的英文语气标签。
 
 ### 其他方式：从源码安装
 
@@ -283,6 +312,7 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 - “做一段 60 秒、85 BPM 的咖啡馆 lo-fi BGM loop，给我 3 个候选。”
 - “要一个厚重木门在石头走廊里猛地关上的音效，导出成 Godot 用的 OGG。”
 - “把这首曲子续写到 90 秒，再把响度标准化到 −16 LUFS。”
+- “用明亮亲切的女声，把这段店内广播用日语读出来，给我 2 个版本。”
 
 ## 🧰 工具
 
@@ -292,6 +322,8 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 | `generate_song` | 用 YuE2 根据歌词和曲风生成人声及伴奏 |
 | `song_status` | 查询歌曲生成进度并获取结果 |
 | `cancel_song` | 取消排队中或运行中的歌曲生成任务 |
+| `generate_speech` | 用 Irodori-TTS 把文本合成为日语语音。声音可选已保存的声音、已取得同意的参考音频或文字描述，还可以另加说话风格描述；每次 1–4 个候选，支持复现（replay） |
+| `voices` | 把已取得同意的音频（也可以是生成的 WAV）保存为声音，或者列出、删除已保存的声音 |
 | `edit_audio` | `variation`（整段换风格）、`inpaint`（重绘某个时间段）、`continue`（续写延长），同样 1–4 个候选 |
 | `process_audio` | 裁剪 → 去首尾静音 → 单声道 → 重采样/响度 → 无缝循环 → 淡入淡出 → 峰值归一化或峰值上限 → WAV / OGG / FLAC。不修改原文件 |
 | `unload_models` | 立刻释放模型占用的内存 |
@@ -305,12 +337,14 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 - **`peak_ceiling_db`**（默认 −1）：安全上限。峰值超过就整体压低，低于的不会提升。需要标准化时用 `process_audio`。
 - **`process_audio` 的标准化**：音效常用 `peak`；`loudness` 会标准化到目标 LUFS，−14 用于流媒体和视频，−16 用于游戏 BGM，−23 用于广播。
 
-生成的文件是 44.1 kHz 24-bit 立体声 WAV，写到输出目录（`~/AudioStudio`，从源码安装时是 `outputs/`；可用 `AUDIO_STUDIO_OUTPUT_DIR` 修改），旁边各有一个 `<文件名>.json`。处理后的文件会在 `source` 里保留原始生成信息。
+- **`generate_speech`**：`text` 开头加上英文语气标签，例如 `[calm, measured narration]`。声音从 `voice`、`reference_audio`、`voice_caption` 中三选一。`precision` 可选 `auto`、`fp32`、`16bit` 或 `8bit`（仅限 Mac）。详见[语音合成指南（英文）](docs/speech-generation.md#generate-speech)。
+
+生成的文件是 44.1 kHz 24-bit 立体声 WAV（语音为 48 kHz 24-bit 单声道 WAV），写到输出目录（`~/AudioStudio`，从源码安装时是 `outputs/`；可用 `AUDIO_STUDIO_OUTPUT_DIR` 修改），旁边各有一个 `<文件名>.json`。处理后的文件会在 `source` 里保留原始生成信息。
 </details>
 
 ## 🌐 Web UI
 
-比起聊天更想直接点按钮？同一个服务器还自带一个本地网页：生成 BGM 和音效、对比候选、编辑（生成变体、替换其中一段、延长）、导出给游戏或视频使用，还能在作品库里浏览做过的所有声音。
+比起聊天更想直接点按钮？同一个服务器还自带一个本地网页：生成 BGM、音效、歌曲和日语语音，对比候选，编辑（生成变体、替换其中一段、延长），导出给游戏或视频使用，还能在作品库里浏览做过的所有声音。
 
 <p align="center">
 <picture>
@@ -346,9 +380,20 @@ claude mcp add --scope user --transport http audio-studio http://127.0.0.1:8765/
 
 Web UI 的 **歌曲** 标签页和 MCP 工具 `generate_song` 可以借助可选的 YuE2 模型，根据歌词生成人声和伴奏。支持 Apple Silicon 的 Mac，以及配备 NVIDIA CUDA 显卡的 Windows x64。Auto 根据内存和显存读数推荐档位。两个档位只要已安装，都可以手动尝试生成。模型许可、下载大小和 Auto 设置见[歌曲安装与使用指南（英文）](docs/song-generation.md)。
 
+### 日语语音合成
+
+**语音** 标签页用可选的 Irodori-TTS 模型朗读日语文本。输入文本（也可以点一个示例直接开始），再选声音来源：用文字描述一个声音、从已保存的声音里选一个，或者用输出目录里的参考音频。使用参考音频前，必须先勾选确认已取得同意。还可以加一段说话风格描述、选择精度（Auto、FP32、16-bit，Mac 上还有 8-bit），一次生成 1–4 个版本；seed 和文件名在高级设置里。生成结果可以存成声音反复使用，也可以导出或复现。作品库新增了“语音”筛选，可以按记录的 seed 和精度复现语音。如果还没装语音合成，页面上会显示一条可以直接复制的 `speech-setup` 命令。详见[语音合成指南（英文）](docs/speech-generation.md)。
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/webui-speech-zh-dark.png">
+  <img src="docs/assets/webui-speech-zh-light.png" alt="Web UI 语音页：带语气标签的日语文本、用文字描述的声音，以及两个可对比的版本" width="820">
+</picture>
+</p>
+
 ## 💬 在聊天里试听
 
-在支持 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) 的客户端里，`generate_audio`、`edit_audio`、`process_audio` 和 `generate_song` 的结果会直接以播放器的形式显示在对话中，不用自己去打开文件。歌曲卡片会一直显示生成进度，直到 WAV 文件生成完成。
+在支持 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) 的客户端里，`generate_audio`、`edit_audio`、`process_audio`、`generate_song` 和 `generate_speech` 的结果会直接以播放器的形式显示在对话中，不用自己去打开文件。歌曲卡片会一直显示生成进度，直到 WAV 文件生成完成。
 
 <p align="center">
 <picture>
@@ -387,9 +432,10 @@ Web UI 的 **歌曲** 标签页和 MCP 工具 `generate_song` 可以借助可选
 | `AUDIO_STUDIO_MLX_CACHE_GB` | `1` | macOS：MLX 缓冲区缓存上限。不设的话，生成长曲子后可能多占约 6 GB |
 | `AUDIO_STUDIO_DEVICE` | 有 CUDA 时为 `cuda` | Windows/Linux：PyTorch 设备，例如 `cuda`、`cuda:1` 或 `cpu` |
 | `AUDIO_STUDIO_SA3_DIR` | 由 setup 下载（从源码安装：`<repo>/vendor/stable-audio-3`） | 使用别处的 stable-audio-3 checkout |
-| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`，Windows `%LOCALAPPDATA%\audio-studio-mcp` | setup 存放 Stable Audio 3 运行时（约 1 MB）的位置。权重在 Hugging Face 缓存里 |
+| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`，Windows `%LOCALAPPDATA%\audio-studio-mcp` | setup 存放 Stable Audio 3 运行时（约 1 MB）的位置，日语语音模型和保存的声音也放在这里。Stable Audio 3 的权重在 Hugging Face 缓存里 |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`、`sa3-mlx`（Apple Silicon）或 `sa3-torch`（PyTorch，NVIDIA） |
 | `AUDIO_STUDIO_FFMPEG` | `PATH` 里的 `ffmpeg` | ffmpeg 路径 |
+| `AUDIO_STUDIO_SPEECH_PRECISION` | `auto` | 日语语音的默认精度（调用时未指定才生效）：`auto`、`fp32`、`16bit` 或 `8bit`（仅限 Mac）。Auto 使用 `16bit`，内存不足 16 GB 的 Mac 上使用 `8bit` |
 | `AUDIO_STUDIO_CHAT_PLAYER` | `auto` | [聊天内播放器](#-在聊天里试听)：`auto` 只对声明支持 MCP Apps 的客户端启用，`off` 在所有客户端都只返回文字，`on` 对没有声明、但能显示 MCP Apps 的客户端也启用（这时不支持 MCP Apps 的客户端会在工具列表里看到播放器的辅助工具） |
 
 用 `claude mcp add ... -e 名称=值` 传入，或写在客户端配置的 `env` 里。
@@ -433,6 +479,8 @@ Windows + RTX 3060 12 GB，medium 模型：
 
 在 Mac 上，模型加载后占用约 5–7 GB 内存；在 RTX 3060 上，medium 模型的显存峰值约 5.3 GB。闲置超时或调用 `unload_models` 后释放。
 
+日语语音合成的占用取决于精度：Mac 上约 2–3.5 GB 内存，Windows 上约 5.5–8 GB 显存。详见语音合成指南的 [Memory and time（英文）](docs/speech-generation.md#memory-and-time)。
+
 ## 📝 Prompt 技巧
 
 <details>
@@ -451,6 +499,18 @@ Windows + RTX 3060 12 GB，medium 模型：
 完整指南也会作为服务器说明（instructions）发送给客户端。
 </details>
 
+<details>
+<summary><b>日语语音合成</b></summary>
+
+1. **开头加英文语气标签**，用方括号写，例如 `[calm, measured narration]`。不加的话，读出来往往很平淡。
+2. **局部改变说话方式**：用成对的标签把文字包起来，可用 `<whisper>`、`<emphasis>`、`<soft>`、`<fast>`、`<slow>`、`<stress>` 或 `<forceful>`，例如 `<whisper>ここだけの話です。</whisper>`。
+3. **声音描述和风格描述用日语写。**
+4. **指定读音**：写成假名，或用注音 `｜漢字《よみ》`。`¥1,980` 会读成 `1,980円`。容易读错的量词、人名和分数，请直接写出读音。
+5. **长文本**会在换行和标点处分成几段，按顺序逐段生成，每段都接着上一段往下读，最后合成一个文件。
+
+更多内容见[语音合成指南（英文）](docs/speech-generation.md#writing-tips)。
+</details>
+
 ## ❓ 常见问题
 
 <details>
@@ -461,6 +521,8 @@ Windows + RTX 3060 12 GB，medium 模型：
 **Linux：** 有 NVIDIA 显卡时用的是同一个 PyTorch 后端，理论上能用，但没有测试过。请用 `cuda` extra：`uvx --python 3.11 --torch-backend cu126 --from "audio-studio-mcp[cuda]" audio-studio-mcp setup`，Hugging Face 登录和 Windows 一样。
 
 **Intel Mac 和 AMD 显卡**不支持。
+
+日语语音合成只支持 Apple Silicon 的 Mac 和配备 NVIDIA 显卡的 Windows。
 </details>
 
 <details>
@@ -476,15 +538,35 @@ Windows + RTX 3060 12 GB，medium 模型：
 </details>
 
 <details>
+<summary><b>能说英语或其他语言吗？</b></summary>
+
+语音合成是专为日语设计的。Irodori-TTS 也能输入英文，但效果明显差一些。效果最好的写法是：语气标签用英文，文本和描述用日语。
+</details>
+
+<details>
+<summary><b>语音合成该选哪种精度？</b></summary>
+
+没有特别需求就保持 Auto：一般用 16-bit，内存不足 16 GB 的 Mac 上用 8-bit。出成品用 16-bit；想用原始的全精度权重就选 `fp32`；在 Mac 上打草稿或内存紧张时选 8-bit。复现（replay）时总是使用文件里记录的精度。要用哪种精度，都得先用 `speech-setup --precision` 装好。
+</details>
+
+<details>
+<summary><b>能用一段录音克隆声音吗？</b></summary>
+
+只有在本人明确同意的情况下才可以。参考音频和保存声音功能只适用于你自己的声音、已获授权的声音，以及你自己设计生成的声音。冒充他人、深度伪造和意在误导他人的语音，都违反模型的伦理使用限制。Web UI 在使用参考音频前会要求你确认已取得同意。用文字描述生成的声音也可能碰巧与真实人物相似。
+</details>
+
+<details>
 <summary><b>生成的音频可以商用吗？</b></summary>
 
-本项目代码采用 MIT 许可证。商用前请查看实际使用的模型条款：[Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized) 或 [YuE2（英文）](docs/song-generation.md#install-when-needed)。
+本项目代码采用 MIT 许可证。商用前请查看实际使用的模型条款：[Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized)、[YuE2（英文）](docs/song-generation.md#install-when-needed) 或 [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md)（MIT 许可证，另须遵守其伦理使用限制）。
 </details>
 
 <details>
 <summary><b>8 GB 内存的 Mac 能用吗？</b></summary>
 
 没有测试过。medium 模型加载后需要约 5–7 GB，所以建议 16 GB。小模型 `sm-music` / `sm-sfx` 会轻一些。
+
+日语语音合成更轻。内存不足 16 GB 的 Mac 上，Auto 会选 8-bit 模型，worker 进程约占 1.9 GB 内存。开始合成语音前，会先释放已加载的 Stable Audio 3 模型。如果语音 worker 中途停止，请关掉其他占内存多的应用。
 </details>
 
 <details>
@@ -501,6 +583,7 @@ Windows + RTX 3060 12 GB，medium 模型：
 - [x] 用一条 `uvx` 命令安装
 - [x] 在聊天里试听（MCP Apps 播放器）
 - [x] 用歌词在本地生成带人声的歌曲（YuE2，macOS Metal 和 Windows CUDA）
+- [x] 本地日语语音合成，可保存声音（Irodori-TTS，Apple Silicon 上的 MLX 和 Windows 上的 CUDA）
 - [ ] LoRA 支持（上游运行时已经支持）
 
 欢迎提 Issue 和 Pull Request。
@@ -533,6 +616,8 @@ src/audio_studio_mcp/
   firstrun.py          `audio-studio-mcp setup`
   weights.py           模型权重：检查是否已下载、下载
   prompts.py           prompt 拼接，以及发给客户端的说明
+  speech_setup.py      `audio-studio-mcp speech-setup`
+  speech/              日语语音合成：内置的 Irodori-TTS 和 DACVAE 推理代码、MLX 与 PyTorch 后端、声音保存
   post.py              后期处理和导出
   backends/base.py     后端接口
   backends/sa3_mlx.py  Apple Silicon 上的 Stable Audio 3（MLX）
@@ -549,11 +634,14 @@ src/audio_studio_mcp/
 - **Stable Audio 3 运行时：** 由 `setup`（安装脚本则是 `vendor/`）按固定的 commit 下载，© Stability AI，MIT 协议。
 - **Stable Audio 3 模型权重：** 适用 [Stability AI Community License](https://huggingface.co/stabilityai/stable-audio-3-optimized)。权重从 Hugging Face 下载（macOS：`stable-audio-3-optimized`；Windows：`stable-audio-3-medium` 及小模型），本项目不分发。
 - YuE2 模型权重和运行时：按需安装。详见 [YuE2 条款与安装指南（英文）](docs/song-generation.md#install-when-needed)。
+- **Irodori-TTS：** `src/audio_studio_mcp/speech/irodori/` 中的推理代码基于 [Irodori-TTS](https://github.com/Aratako/Irodori-TTS)，© 2026 Aratako，MIT 许可证。[Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md) 的权重（MIT 许可证，附伦理使用限制）由 `speech-setup` 下载，本项目不分发。
+- **DACVAE 编解码器：** `src/audio_studio_mcp/speech/dacvae/` 中的模块基于 [DACVAE](https://github.com/facebookresearch/dacvae)，© Meta Platforms, Inc. and affiliates，Apache-2.0（见该目录的 `NOTICE`）。Aratako 发布的 [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/tree/47376ee24834d7a05a48ebabfe3cde29b3c5e214) 权重（MIT 许可证）由 `speech-setup` 下载。
+- **感谢 [speech.cpp](https://github.com/nyosegawa/speech.cpp)**（MIT 许可证）提供的设计思路：声音缓存、把参考音频标准化到 −16 LUFS、按段落接续生成。本项目没有使用它的代码。
 - **品牌：** KanaWorks_AI 名称、logo 和 Kana 形象版权归东京AI映像合同会社所有，**不在** MIT 授权范围内。详见 [docs/brand](docs/brand/README.md)。
 - **字体：** Web UI 附带 IBM Plex Sans 字体，© IBM Corp.，采用 SIL Open Font License 1.1（[`OFL.txt`](src/audio_studio_mcp/static/fonts/OFL.txt)）。Web UI 中的 Kana 图片（[`static/brand`](src/audio_studio_mcp/static/brand/README.md)）适用上面“品牌”一条。
-- **基于：** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3)、[MLX](https://github.com/ml-explore/mlx)、[PyTorch](https://pytorch.org) 和 [Model Context Protocol](https://modelcontextprotocol.io)。
+- **基于：** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3)、[Irodori-TTS](https://github.com/Aratako/Irodori-TTS)、[MLX](https://github.com/ml-explore/mlx)、[PyTorch](https://pytorch.org) 和 [Model Context Protocol](https://modelcontextprotocol.io)。
 
-本项目是独立项目，与 Stability AI、Apple、NVIDIA、Anthropic 都没有关联，也未获其背书。
+本项目是独立项目，与 Stability AI、Irodori-TTS 作者、Meta、Apple、NVIDIA、Anthropic 都没有关联，也未获其背书。
 
 <br>
 

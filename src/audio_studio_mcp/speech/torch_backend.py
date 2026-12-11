@@ -15,6 +15,7 @@ from .irodori.devices import move_module, resolve_runtime_device
 from .irodori.inference_runtime import InferenceRuntime, RuntimeKey
 from .irodori.reference import max_reference_frames
 from .irodori.request import RequestPlan, SamplingRequest, shared_tag_scale
+from .text import CONTINUATION_STRETCH
 
 
 @dataclass
@@ -190,6 +191,8 @@ class Backend:
             plan, tag_scale, frames = self._prepare(
                 text, voice_caption, style_caption, reference, prefix, seed, original_text,
             )
+            if prefix is not None:
+                frames *= CONTINUATION_STRETCH
             seconds = frames / FRAMES_PER_SECOND
             if seconds > plan.max_seconds:
                 raise ValueError(f"Predicted {seconds:.3f}s exceeds the {plan.max_seconds:g}s limit")

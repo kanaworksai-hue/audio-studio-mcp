@@ -9,6 +9,13 @@ from .irodori.text_normalization import SCOPED_ANNOTATION_TAGS, normalize_text
 _TOKEN = re.compile(r"\[[^\[\]]*\]|</?[a-zA-Z]+>|.", re.DOTALL)
 _SENTENCE_END = set("。！？!?…")
 _CLOSERS = set("」』”’）】")
+# Irodori fits a continuation's history and target into one 60 s training clip,
+# and that history must still match original_text. Its duration predictor also
+# runs short on continuations, which then stop mid-sentence and leave the rest to
+# the next piece. Pieces up to 24 s, given 1.2x their predicted length, keep any
+# history and target within 60 s.
+CHUNK_SECONDS = 24
+CONTINUATION_STRETCH = 1.2
 
 
 def normalize_reading(text: str) -> str:
@@ -62,8 +69,8 @@ def _paragraphs(text: str):
 
 
 def segments(text, predict):
-    """First sentence on its own, then paragraphs up to 59 s. Split longer
-    material into <=30 s pieces, preferring punctuation and intact tags."""
+    """First sentence on its own, then the rest of each paragraph in pieces of at
+    most CHUNK_SECONDS, preferring punctuation and intact tags."""
     if not text.strip():
         raise ValueError("Speech text is empty after reading normalization.")
     cache = {}
@@ -95,7 +102,7 @@ def segments(text, predict):
             part = "".join(units).strip()
             if not part:
                 continue
-            if seconds(part) <= 59:
+            if seconds(part) <= CHUNK_SECONDS:
                 yield part
                 continue
             while units:
@@ -103,13 +110,13 @@ def segments(text, predict):
                 while low < high:
                     mid = (low + high + 1) // 2
                     candidate = "".join(units[:mid]).strip()
-                    if not candidate or seconds(candidate) <= 30:
+                    if not candidate or seconds(candidate) <= CHUNK_SECONDS:
                         low = mid
                     else:
                         high = mid - 1
                 if not low:
                     raise ValueError(f"out_of_range: indivisible speech span predicts "
-                                     f"{seconds(units[0]):.1f} s (chunk limit 30 s).")
+                                     f"{seconds(units[0]):.1f} s (chunk limit {CHUNK_SECONDS} s).")
                 cut = low
                 if low != len(units):
                     for i in range(low, low // 2, -1):

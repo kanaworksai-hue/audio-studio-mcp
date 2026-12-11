@@ -12,7 +12,7 @@ import soundfile as sf
 
 from audio_studio_mcp import server, speech_setup
 from audio_studio_mcp.speech import service, voices
-from audio_studio_mcp.speech.text import normalize_reading, segments
+from audio_studio_mcp.speech.text import CHUNK_SECONDS, CONTINUATION_STRETCH, normalize_reading, segments
 from test_server import call
 
 
@@ -58,9 +58,20 @@ def test_scope_and_duration_planning():
         "[calm]きょうは1,980円です。", "<whisper>はい。はい。</whisper>", "次です。"]
     text = "初め。" + "あいうえお、" * 24
     parts = list(segments(text, len))
-    assert parts[0] == "初め。" and max(map(len, parts)) <= 30 and "".join(parts) == text
+    assert parts[0] == "初め。" and max(map(len, parts)) <= CHUNK_SECONDS and "".join(parts) == text
     with pytest.raises(ValueError, match="out_of_range"):
         list(segments("<soft>" + "長" * 64 + "</soft>", len))
+
+
+def test_continuations_fit_the_training_clip():
+    # A paragraph that fits one 59 s pass is still split: the previous piece is the
+    # next one's history, and history plus stretched target share one 60 s clip.
+    text = "初めの文です。" + "次の文は少し長めに書いてあります。" * 6 + "\n" + "段落です。" * 9
+    parts = list(segments(text, lambda part: len(part) / 3))
+    assert len(parts) > 3 and "".join(parts) == text.replace("\n", "")
+    longest = max(len(part) / 3 for part in parts)
+    assert longest <= CHUNK_SECONDS
+    assert 2 * longest * CONTINUATION_STRETCH <= 60 - 1  # one second stays reserved
 
 
 @pytest.mark.anyio

@@ -10,6 +10,7 @@ from .mlx_codec import Codec
 from .mlx_conditions import Conditions
 from .mlx_dit import DiT
 from .mlx_weights import Weights
+from .text import CONTINUATION_STRETCH
 
 
 _FPS = 25
@@ -101,6 +102,8 @@ class Backend:
         cond, no_tag, predicted = self._prepare(
             text, voice_caption, style_caption, reference, history, original_text
         )
+        if history is not None:
+            predicted *= CONTINUATION_STRETCH
         if predicted > limit:
             raise ValueError(f"Predicted {predicted / _FPS:.3f}s exceeds the {limit / _FPS:g}s limit")
         frames = max(math.ceil(0.5 * _FPS), round(predicted))

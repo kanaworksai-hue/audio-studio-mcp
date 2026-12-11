@@ -1,0 +1,821 @@
+"""The inference runtime: a loaded model, tokenizer and codec that turn requests into audio.
+
+    runtime = InferenceRuntime.from_key(RuntimeKey(checkpoint=path, model_device="cuda"))
+    result = runtime.synthesize(SamplingRequest(text="..."))
+    save_wav("out.wav", result.audio, result.sample_rate)
+
+A call goes through four steps (:meth:`InferenceRuntime.synthesize_batch`):
+
+1. plan: check each request and resolve its defaults (``request.RequestPlan``);
+2. prepare: tokenize, load the speaker reference and the continuation audio, and fix the
+   target length, from the request or from the Duration Predictor;
+3. generate: one sampler run for all rows of the batch (``generation.generate_latents``);
+4. finish: decode each candidate and trim its tail.
+
+Audio Studio MCP keeps the inference path of the upstream runtime unchanged and leaves out
+LoRA adapters, Speaker Inversion embeddings, the rare-token split and the SilentCipher
+watermark (see ``__init__.py``).
+
+Lengths are counted in three units: seconds of audio, codec latent frames
+(``codec.FRAMES_PER_SECOND`` per second) and audio samples (``hop_length`` per frame).
+"""
+
+from __future__ import annotations
+
+import math
+import secrets
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+
+import torch
+
+from .audio_io import find_flattening_point, save_wav
+from .checkpoint import (
+    InferenceDefaults,
+    build_model,
+    download_hf_checkpoint,
+    load_checkpoint,
+    load_tokenizer,
+    meanflow_supports_voice_caption,
+)
+from .codec import FRAMES_PER_SECOND, DACVAECodec
+from .config import ModelConfig
+from .devices import (
+    default_runtime_device,
+    elapsed_seconds,
+    list_available_runtime_devices,
+    list_available_runtime_precisions,
+    move_module,
+    release_device_memory,
+    resolve_runtime_device,
+    resolve_runtime_dtype,
+    start_timer,
+)
+from .generation import generate_latents, pad_latents
+from .guidance import DEFAULT_TAG_SCALE
+from .model import TextToLatentRFDiT
+from .reference import (
+    ReferenceWavCache,
+    load_continuation_latent,
+    load_reference_latents,
+    max_reference_frames,
+    reference_paths,
+)
+from .request import (
+    RequestPlan,
+    SamplingRequest,
+    SamplingResult,
+    batch_compatibility_key,
+    check_batch_compatible,
+    check_condition_inputs,
+    conditioning_text,
+    resolve_decode_options,
+    resolve_duration_bounds,
+    resolve_guidance,
+    resolve_noise_options,
+    resolve_num_steps,
+    resolve_speaker_kv_options,
+    resolve_text,
+    resolve_token_limits,
+    shared_tag_scale,
+)
+from .tokenizer import PretrainedTextTokenizer, encode_strict, encode_text_conditions
+
+__all__ = [
+    "InferenceRuntime",
+    "RuntimeKey",
+    "SamplingRequest",
+    "SamplingResult",
+    "batch_compatibility_key",
+    "clear_cached_runtime",
+    "default_runtime_device",
+    "download_hf_checkpoint",
+    "get_cached_runtime",
+    "list_available_runtime_devices",
+    "list_available_runtime_precisions",
+    "save_wav",
+]
+
+LogFn = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class RuntimeKey:
+    """Everything that decides what a runtime loads; equal keys can share one runtime.
+
+    ``checkpoint`` is a local ``.safetensors`` path (see
+    :func:`download_hf_checkpoint` for a Hugging Face source). Devices are names such as
+    ``cuda``, ``cuda:1``, ``mps``, ``xpu`` or ``cpu``; precisions are ``fp32`` or ``bf16``.
+    """
+
+    checkpoint: str
+    model_device: str
+    codec_repo: str = "Aratako/Semantic-DACVAE-Japanese-32dim"
+    model_precision: str = "fp32"
+    codec_device: str = "cpu"
+    codec_precision: str = "fp32"
+    codec_deterministic_encode: bool = True
+    codec_deterministic_decode: bool = True
+
+
+def _right_pad_cat(tensors: list[torch.Tensor | None]) -> torch.Tensor | None:
+    """Right-pad along dim 1 with zeros (False for masks) and concatenate along dim 0."""
+    if tensors[0] is None:
+        return None
+    if tensors[0].ndim < 2:
+        return torch.cat(tensors, dim=0)
+    width = max(t.shape[1] for t in tensors)
+    return torch.cat(
+        [
+            torch.cat([t, t.new_zeros((t.shape[0], width - t.shape[1], *t.shape[2:]))], dim=1)
+            for t in tensors
+        ]
+    )
+
+
+def _record_stage(
+    plans: Sequence[RequestPlan], name: str, seconds: float, log_fn: LogFn, *, detail: str = ""
+) -> None:
+    """Add a finished stage to the timings of every plan it served, and log it once."""
+    for plan in plans:
+        plan.stage_timings.append((name, seconds))
+    log_fn(f"[runtime] {name}{detail}: {seconds * 1000.0:.1f} ms")
+
+
+class InferenceRuntime:
+    """A model, its tokenizer and a codec on their devices, ready to synthesize.
+
+    Build one with :meth:`from_key` (or share one through :func:`get_cached_runtime`) and
+    call :meth:`synthesize` or :meth:`synthesize_batch`. Calls are serialized by a lock, so
+    a runtime can be used from several threads.
+    """
+
+    def __init__(
+        self,
+        *,
+        key: RuntimeKey,
+        model_cfg: ModelConfig,
+        train_cfg: dict | None,
+        model: TextToLatentRFDiT,
+        tokenizer: PretrainedTextTokenizer,
+        codec: DACVAECodec,
+    ) -> None:
+        """``train_cfg`` is the ``train_config`` of ``checkpoint.load_checkpoint``; the
+        limits of requests default to its values (``checkpoint.InferenceDefaults``)."""
+        self.key = key
+        self.model_device = resolve_runtime_device(key.model_device)
+        self.codec_device = resolve_runtime_device(key.codec_device)
+        self.model_cfg = model_cfg
+        self.train_cfg = train_cfg
+        self.model = model
+        # Captions always use the tokenizer as trained; reading text can avoid rare tokens.
+        self.caption_tokenizer = tokenizer
+        self.tokenizer = tokenizer
+        self.codec = codec
+        self.defaults = InferenceDefaults.from_train_config(train_cfg)
+        self._infer_lock = threading.Lock()
+        self._model_dtype = next(self.model.parameters()).dtype
+        self._reference_wavs = ReferenceWavCache()
+
+    # ------------------------------------------------------------------------ loading
+
+    @classmethod
+    def from_key(cls, key: RuntimeKey) -> InferenceRuntime:
+        """Load the checkpoint, its tokenizer and the codec that ``key`` names."""
+        model_device = resolve_runtime_device(key.model_device)
+        codec_device = resolve_runtime_device(key.codec_device)
+        model_dtype = resolve_runtime_dtype(precision=key.model_precision, device=model_device)
+        codec_dtype = resolve_runtime_dtype(precision=key.codec_precision, device=codec_device)
+
+        checkpoint = load_checkpoint(key.checkpoint)
+        model = move_module(build_model(checkpoint), device=model_device, dtype=model_dtype)
+        model.eval()
+        model_cfg = model.cfg
+        tokenizer = load_tokenizer(key.checkpoint, model_cfg)
+        codec = DACVAECodec.load(
+            repo_id=key.codec_repo,
+            device=str(codec_device),
+            dtype=codec_dtype,
+            deterministic_encode=bool(key.codec_deterministic_encode),
+            deterministic_decode=bool(key.codec_deterministic_decode),
+        )
+        if model_cfg.latent_dim != codec.latent_dim:
+            raise ValueError(
+                f"Latent dimension mismatch: checkpoint latent_dim={model_cfg.latent_dim} but codec latent_dim={codec.latent_dim}. "
+                "Use a compatible codec/checkpoint pair."
+            )
+        return cls(
+            key=key,
+            model_cfg=model_cfg,
+            train_cfg=checkpoint.train_config,
+            model=model,
+            tokenizer=tokenizer,
+            codec=codec,
+        )
+
+    def unload(self) -> None:
+        """Drop the model, tokenizer and codec and release their device memory. The runtime
+        cannot be used afterwards."""
+        del self.model
+        del self.tokenizer
+        del self.caption_tokenizer
+        del self.codec
+        release_device_memory(self.model_device, self.codec_device)
+
+    # ------------------------------------------------------------------ small helpers
+
+    @property
+    def is_meanflow(self) -> bool:
+        """Whether the model is a MeanFlow model (few steps, no guidance at inference)."""
+        return self.model_cfg.flow_parameterization == "meanflow"
+
+    @property
+    def _hop_length(self) -> int:
+        """Audio samples per latent frame."""
+        return int(self.codec.model.hop_length)
+
+    def _frames_to_seconds(self, frames: int) -> float:
+        return frames * self._hop_length / float(self.codec.sample_rate)
+
+    # ----------------------------------------------------------------------- synthesis
+
+    def synthesize(
+        self,
+        req: SamplingRequest,
+        *,
+        log_fn: LogFn | None = None,
+        step_callback: Callable[[int, int], None] | None = None,
+    ) -> SamplingResult:
+        """Synthesize one request; see :meth:`synthesize_batch`."""
+        return self.synthesize_batch([req], log_fn=log_fn, step_callback=step_callback)[0]
+
+    def synthesize_batch(
+        self,
+        requests: Sequence[SamplingRequest],
+        *,
+        log_fn: LogFn | None = None,
+        step_callback: Callable[[int, int], None] | None = None,
+    ) -> list[SamplingResult]:
+        """Synthesize several requests in one sampler run; one result per request, in order.
+
+        The requests must agree on everything the sampler shares between rows (equal
+        :func:`batch_compatibility_key`); text, captions, reference, length, seed and
+        candidate count may differ. Each candidate of each request is one row of the batch.
+
+        ``log_fn`` receives progress lines, ``step_callback(done, total)`` is called before
+        the first sampling step and after each step.
+        """
+
+        def log(msg: str) -> None:
+            if log_fn is not None:
+                log_fn(msg)
+
+        if not requests:
+            raise ValueError("synthesize_batch requires at least one request.")
+        tag_scale = shared_tag_scale(requests)
+        check_batch_compatible(requests, tag_scale=tag_scale)
+
+        plans = [self._plan_request(req, log_fn=log) for req in requests]
+        started = start_timer(self.model_device, self.codec_device)
+        with self._infer_lock, torch.inference_mode():
+            for plan in plans:
+                self._prepare_request(plan, include_untagged_text=tag_scale is not None, log_fn=log)
+            latents = self._generate(
+                plans, tag_scale=tag_scale, step_callback=step_callback, log_fn=log
+            )
+            results = [
+                self._finish_request(plan, rows, started=started, log_fn=log)
+                for plan, rows in zip(
+                    plans, latents.split([plan.num_candidates for plan in plans]), strict=True
+                )
+            ]
+
+        log("[runtime] done synthesize")
+        return results
+
+    def predict_seconds(self, req: SamplingRequest, *, log_fn: LogFn | None = None) -> float:
+        """The length in seconds that :meth:`synthesize` would generate for ``req``, without
+        generating it: the Duration Predictor's estimate (or the request's ``seconds``),
+        scaled and bounded as for synthesis. Captions, tags and the speaker are taken into
+        account, so the references of the request are loaded. The audio of a synthesis can
+        be shorter when the trailing silence is trimmed (``trim_tail``)."""
+
+        def log(msg: str) -> None:
+            if log_fn is not None:
+                log_fn(msg)
+
+        plan = self._plan_request(req, log_fn=log)
+        with self._infer_lock, torch.inference_mode():
+            self._prepare_request(plan, include_untagged_text=False, log_fn=log)
+        return plan.target_samples / float(self.codec.sample_rate)
+
+    # ---------------------------------------------------------------------- 1. planning
+
+    def _plan_request(self, req: SamplingRequest, *, log_fn: LogFn) -> RequestPlan:
+        """Check ``req`` against this model and resolve everything it leaves open."""
+        check_condition_inputs(req)
+        if req.lora_adapter_dir is not None or req.ref_embed is not None:
+            raise ValueError("LoRA adapters and Speaker Inversion embeddings are not supported.")
+        if (req.voice_caption or "").strip() and not meanflow_supports_voice_caption(
+            self.model_cfg, self.train_cfg
+        ):
+            raise ValueError(
+                "This MeanFlow model was distilled without voice captions; "
+                "use a speaker reference or no speaker condition"
+            )
+        uses_speaker = req.uses_speaker
+        num_steps = resolve_num_steps(req, is_meanflow=self.is_meanflow)
+        log_fn(self._start_line(req, num_steps))
+
+        manual_seconds, duration_scale, min_seconds, max_seconds = resolve_duration_bounds(
+            req, clip_seconds=self._frames_to_seconds(self.defaults.max_clip_frames)
+        )
+        num_candidates, decode_mode = resolve_decode_options(req)
+        normalized_text = resolve_text(req)
+        max_text_len, max_voice_len, max_style_len = resolve_token_limits(
+            req,
+            default_text=self.defaults.max_text_len,
+            default_voice=self.defaults.max_voice_len,
+            default_style=self.defaults.max_style_len,
+        )
+        noise_options = resolve_noise_options(req)
+        speaker_kv_options, messages = resolve_speaker_kv_options(req, uses_speaker=uses_speaker)
+        guidance, guidance_mode, guidance_messages = resolve_guidance(
+            req, is_meanflow=self.is_meanflow, uses_speaker=uses_speaker, num_steps=num_steps
+        )
+        messages.extend(guidance_messages)
+        for msg in guidance_messages:
+            log_fn(msg)
+
+        if req.seed is None:
+            used_seed = int(secrets.randbits(63))
+            msg = f"info: seed not specified; using random seed {used_seed}."
+            messages.append(msg)
+            log_fn(msg)
+        else:
+            used_seed = int(req.seed)
+            log_fn(f"[runtime] using seed: {used_seed}")
+        return RequestPlan(
+            req=req,
+            messages=messages,
+            stage_timings=[],
+            uses_speaker=uses_speaker,
+            num_steps=num_steps,
+            manual_seconds=manual_seconds,
+            duration_scale=duration_scale,
+            min_seconds=min_seconds,
+            max_seconds=max_seconds,
+            num_candidates=num_candidates,
+            decode_mode=decode_mode,
+            normalized_text=normalized_text,
+            max_text_len=max_text_len,
+            max_voice_len=max_voice_len,
+            max_style_len=max_style_len,
+            guidance=guidance,
+            rf_options={
+                "cfg_guidance_mode": guidance_mode,
+                **noise_options,
+                **speaker_kv_options,
+                "t_schedule_mode": str(req.t_schedule_mode),
+                "sway_coeff": float(req.sway_coeff),
+            },
+            used_seed=used_seed,
+        )
+
+    def _start_line(self, req: SamplingRequest, num_steps: int) -> str:
+        return (
+            "[runtime] start synthesize "
+            "model_device={} model_precision={} codec_device={} codec_precision={} "
+            "mode={} seconds={} steps={} seed={} candidates={} decode_mode={}"
+        ).format(
+            self.key.model_device,
+            self.key.model_precision,
+            self.key.codec_device,
+            self.key.codec_precision,
+            req.cfg_guidance_mode,
+            req.seconds,
+            num_steps,
+            "random" if req.seed is None else int(req.seed),
+            req.num_candidates,
+            req.decode_mode,
+        )
+
+    # --------------------------------------------------------------------- 2. preparing
+
+    def _prepare_request(
+        self, plan: RequestPlan, *, include_untagged_text: bool, log_fn: LogFn
+    ) -> None:
+        """Load what the request refers to and fill in the plan's condition batch,
+        continuation history and target length.
+
+        ``include_untagged_text`` also encodes the transcript without its annotation tags,
+        for the tag-drop branch of the batch's guidance.
+        """
+        new_text_ids, new_text_mask = self._tokenize_new_text(plan, log_fn=log_fn)
+        speaker = self._load_speaker(plan, log_fn=log_fn)
+        plan.history_latent, elapsed_frames = self._load_history(plan)
+        plan.condition_batch = self._build_condition_batch(
+            plan,
+            speaker,
+            elapsed_frames=elapsed_frames,
+            include_untagged_text=include_untagged_text,
+        )
+        plan.target_frames, plan.target_samples = self._resolve_target_length(
+            plan, new_text_ids, new_text_mask, log_fn=log_fn
+        )
+
+    def _tokenize_new_text(
+        self, plan: RequestPlan, *, log_fn: LogFn
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Token ids and mask, (candidates, tokens), of the new text alone. The Duration
+        Predictor reads them: the model is conditioned on ``original_text + text``, but
+        only the new part is generated."""
+        start = start_timer(self.model_device)
+        text_ids, text_mask = encode_strict(
+            self.tokenizer,
+            [plan.normalized_text.strip()] * plan.num_candidates,
+            plan.max_text_len,
+            "text",
+        )
+        _record_stage([plan], "tokenize_text", elapsed_seconds(start, self.model_device), log_fn)
+        return text_ids.to(self.model_device), text_mask.to(self.model_device)
+
+    def _load_speaker(self, plan: RequestPlan, *, log_fn: LogFn) -> dict[str, torch.Tensor | None]:
+        """The speaker condition of every candidate: a Speaker Inversion embedding
+        (``speaker_state`` / ``speaker_mask``) or a reference latent (``ref_latent`` /
+        ``ref_mask``, fully masked without a speaker)."""
+        start = start_timer(self.model_device, self.codec_device)
+        first_new_message = len(plan.messages)
+        speaker_state, speaker_mask = None, None
+        ref_latent, ref_mask = self._load_reference_latent(
+            req=plan.req,
+            batch_size=plan.num_candidates,
+            messages=plan.messages,
+            uses_speaker=plan.uses_speaker,
+        )
+        seconds = elapsed_seconds(start, self.model_device, self.codec_device)
+        plan.stage_timings.append(("prepare_reference", seconds))
+        for msg in plan.messages[first_new_message:]:
+            log_fn(msg)
+        log_fn(f"[runtime] prepare_reference: {seconds * 1000.0:.1f} ms")
+        return {
+            "speaker_state": speaker_state,
+            "speaker_mask": speaker_mask,
+            "ref_latent": ref_latent,
+            "ref_mask": ref_mask,
+        }
+
+    def _load_reference_latent(
+        self, *, req: SamplingRequest, batch_size: int, messages: list[str], uses_speaker: bool
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The request's reference audio as ``(latent (batch_size, frames, latent_dim),
+        mask (batch_size, frames))`` on the model device, cut to the reference cap. Without
+        a speaker it is one masked placeholder patch."""
+        wav_paths, latent_paths = reference_paths(req)
+        if not uses_speaker:
+            frames = max(1, int(self.model_cfg.speaker_patch_size))
+            return (
+                torch.zeros(
+                    (batch_size, frames, self.model_cfg.latent_dim),
+                    device=self.model_device,
+                    dtype=self._model_dtype,
+                ),
+                torch.zeros((batch_size, frames), dtype=torch.bool, device=self.model_device),
+            )
+
+        max_ref_seconds = (
+            self.defaults.max_ref_seconds
+            if req.max_ref_seconds is None
+            else float(req.max_ref_seconds)
+        )
+        max_frames = max_reference_frames(max_ref_seconds, self.codec)
+        if latent_paths:
+            ref_latent, notes = load_reference_latents(
+                latent_paths,
+                latent_dim=self.model_cfg.latent_dim,
+                max_frames=max_frames,
+                dtype=self._model_dtype,
+            )
+        else:
+            ref_latent, notes = self._reference_wavs.encode(
+                self.codec,
+                wav_paths,
+                normalize_db=req.ref_normalize_db,
+                ensure_max=req.ref_ensure_max,
+                max_ref_seconds=max_ref_seconds,
+                max_frames=max_frames,
+            )
+        messages.extend(notes)
+        if max_frames is not None and ref_latent.shape[1] > max_frames:
+            messages.append(
+                f"warning: combined reference latent steps ({ref_latent.shape[1]}) exceed "
+                f"max_ref_seconds bound ({max_frames} steps). "
+                "Trimming the concatenated reference latent."
+            )
+            ref_latent = ref_latent[:, :max_frames]
+
+        ref_latent = ref_latent.to(device=self.model_device, dtype=self._model_dtype)
+        if batch_size > 1:
+            ref_latent = ref_latent.repeat(batch_size, 1, 1)
+        ref_mask = torch.ones(
+            (batch_size, ref_latent.shape[1]), dtype=torch.bool, device=self.model_device
+        )
+        return ref_latent, ref_mask
+
+    def _load_history(self, plan: RequestPlan) -> tuple[torch.Tensor, int]:
+        """``(history, elapsed frames)`` of a continuation: the most recent
+        ``max_prefix_frames`` frames of the preceding audio, (frames, latent_dim) on the
+        CPU, and the length of all of it. Both are empty for a request that starts fresh.
+
+        History and target share the clip length, so a continuation also lowers the plan's
+        ``max_seconds`` to keep room for some history.
+        """
+        preceding = load_continuation_latent(
+            plan.req, self.codec, latent_dim=self.model_cfg.latent_dim
+        )
+        history = preceding[-self.defaults.max_prefix_frames :]
+        if len(history):
+            room = self.defaults.max_clip_frames - self.defaults.min_frames
+            plan.max_seconds = min(plan.max_seconds, self._frames_to_seconds(room))
+        return history, len(preceding)
+
+    def _build_condition_batch(
+        self,
+        plan: RequestPlan,
+        speaker: dict[str, torch.Tensor | None],
+        *,
+        elapsed_frames: int,
+        include_untagged_text: bool,
+    ) -> dict[str, torch.Tensor]:
+        """The condition batch of the request as ``model.encode_conditions`` reads it, one
+        row per candidate, on the model device: the tokenized text and captions, the
+        speaker condition, the continuation history and the frame at which the target
+        starts."""
+        req = plan.req
+        rows = plan.num_candidates
+        batch = encode_text_conditions(
+            self.tokenizer,
+            [conditioning_text(req, plan.normalized_text)] * rows,
+            [req.voice_caption or ""] * rows,
+            [req.style_caption or ""] * rows,
+            max_text_len=plan.max_text_len,
+            max_voice_len=plan.max_voice_len,
+            max_style_len=plan.max_style_len,
+            caption_tokenizer=self.caption_tokenizer,
+            include_untagged_text=include_untagged_text and not self.is_meanflow,
+        )
+        if speaker["speaker_state"] is not None:
+            # The embedding replaces the encoded reference, which stays a masked placeholder.
+            batch.update(
+                speaker_state_override=speaker["speaker_state"],
+                speaker_mask_override=speaker["speaker_mask"],
+                ref_latent=torch.zeros(rows, 1, self.model_cfg.latent_dim),
+                ref_mask=torch.zeros(rows, 1, dtype=torch.bool),
+            )
+        else:
+            batch.update(ref_latent=speaker["ref_latent"], ref_mask=speaker["ref_mask"])
+        batch["prefix_latent"], batch["prefix_mask"] = pad_latents([plan.history_latent] * rows)
+        batch["target_start"] = torch.full((rows,), elapsed_frames, dtype=torch.long)
+        return {
+            key: value.to(
+                device=self.model_device,
+                dtype=self._model_dtype if value.is_floating_point() else value.dtype,
+            )
+            for key, value in batch.items()
+        }
+
+    def _resolve_target_length(
+        self,
+        plan: RequestPlan,
+        new_text_ids: torch.Tensor,
+        new_text_mask: torch.Tensor,
+        *,
+        log_fn: LogFn,
+    ) -> tuple[int, int]:
+        """``(frames to generate, audio samples to keep)``: the request's ``seconds`` if it
+        sets them, else the Duration Predictor's estimate, within the plan's bounds."""
+        max_samples = (
+            math.floor(plan.max_seconds * self.codec.sample_rate)
+            if math.isfinite(plan.max_seconds)
+            else None
+        )
+        if max_samples is not None and max_samples < 1:
+            raise ValueError("max_seconds must allow at least one audio sample")
+        if plan.manual_seconds is not None:
+            return self._manual_target_length(plan, log_fn=log_fn)
+        if self.model_cfg.use_duration_predictor:
+            return self._predicted_target_length(
+                plan, new_text_ids, new_text_mask, max_samples=max_samples, log_fn=log_fn
+            )
+        raise ValueError("This checkpoint has no Duration Predictor; set seconds (--seconds).")
+
+    def _manual_target_length(self, plan: RequestPlan, *, log_fn: LogFn) -> tuple[int, int]:
+        manual_seconds = plan.manual_seconds
+        clamped_seconds = min(plan.max_seconds, max(plan.min_seconds, manual_seconds))
+        if clamped_seconds != manual_seconds:
+            msg = (
+                f"warning: manual duration {manual_seconds:.3f}s was clamped to "
+                f"{clamped_seconds:.3f}s."
+            )
+            plan.messages.append(msg)
+            log_fn(msg)
+        target_samples = max(1, int(clamped_seconds * self.codec.sample_rate))
+        target_frames = math.ceil(target_samples / self._hop_length)
+        msg = f"info: using manual duration {clamped_seconds:.3f}s."
+        plan.messages.append(msg)
+        log_fn(msg)
+        return target_frames, target_samples
+
+    def _predicted_target_length(
+        self,
+        plan: RequestPlan,
+        new_text_ids: torch.Tensor,
+        new_text_mask: torch.Tensor,
+        *,
+        max_samples: int | None,
+        log_fn: LogFn,
+    ) -> tuple[int, int]:
+        hop_length = self._hop_length
+        start = start_timer(self.model_device)
+        # Same conditions as for generation, but only the new text.
+        duration_batch = {
+            **plan.condition_batch,
+            "text_ids": new_text_ids,
+            "text_mask": new_text_mask,
+        }
+        log_frames = self.model.duration_from_batch(duration_batch)
+        predicted_frames = torch.expm1(log_frames).float().mean().item()
+        min_frames = max(1, math.ceil(plan.min_seconds * self.codec.sample_rate / hop_length))
+        max_frames = math.inf if max_samples is None else max(1, max_samples // hop_length)
+        target_frames = int(round(predicted_frames * plan.duration_scale))
+        target_frames = max(min_frames, min(max_frames, target_frames))
+        target_samples = int(target_frames * hop_length)
+        # The minimum and maximum can fall inside the same codec frame.
+        if max_samples is not None:
+            target_samples = min(target_samples, max_samples)
+        seconds = elapsed_seconds(start, self.model_device)
+        plan.stage_timings.append(("predict_duration", seconds))
+        msg = (
+            f"info: predicted duration frames={predicted_frames:.1f}, "
+            f"scale={plan.duration_scale:.3f}, using_frames={target_frames} "
+            f"({target_samples / float(self.codec.sample_rate):.3f}s)."
+        )
+        plan.messages.append(msg)
+        log_fn(msg)
+        log_fn(f"[runtime] predict_duration: {seconds * 1000.0:.1f} ms")
+        return target_frames, target_samples
+
+    # -------------------------------------------------------------------- 3. generating
+
+    def _generate(
+        self,
+        plans: Sequence[RequestPlan],
+        *,
+        tag_scale: float | None,
+        step_callback: Callable[[int, int], None] | None,
+        log_fn: LogFn,
+    ) -> torch.Tensor:
+        """Sample the latents of all plans in one batch: (rows, frames, latent_dim), the
+        candidates of each plan in consecutive rows, zero beyond a row's length.
+
+        The sampler settings are those of the first plan (the others agree, see
+        :func:`batch_compatibility_key`) with the batch's tag scale.
+        """
+        first = plans[0]
+        guidance = replace(
+            first.guidance, scale_tag=DEFAULT_TAG_SCALE if tag_scale is None else tag_scale
+        )
+        start = start_timer(self.model_device)
+        batch = {
+            key: _right_pad_cat([plan.condition_batch[key] for plan in plans])
+            for key in first.condition_batch
+        }
+        latents = generate_latents(
+            self.model,
+            batch,
+            [plan.target_frames for plan in plans for _ in range(plan.num_candidates)],
+            max_prefix_frames=self.defaults.max_prefix_frames,
+            max_clip_frames=self.defaults.max_clip_frames,
+            num_steps=first.num_steps,
+            seed=[
+                plan.used_seed + candidate * 100000
+                for plan in plans
+                for candidate in range(plan.num_candidates)
+            ],
+            use_context_kv_cache=first.req.context_kv_cache,
+            guidance=guidance,
+            speaker_uncond_mode=first.req.speaker_uncond_mode,
+            rf_options=first.rf_options,
+            step_callback=step_callback,
+        )
+        stage = "sample_meanflow" if self.is_meanflow else "sample_rf"
+        _record_stage(plans, stage, elapsed_seconds(start, self.model_device), log_fn)
+        return latents
+
+    # --------------------------------------------------------------------- 4. finishing
+
+    def _finish_request(
+        self, plan: RequestPlan, latents: torch.Tensor, *, started: float, log_fn: LogFn
+    ) -> SamplingResult:
+        """Turn the generated latents of a plan, (candidates, frames, latent_dim), into its
+        result. ``started`` is the ``start_timer`` value of the whole call."""
+        start = start_timer(self.model_device, self.codec_device)
+        audios = self._decode_candidates(plan, latents[:, : plan.target_frames])
+        _record_stage(
+            [plan],
+            "decode_latent",
+            elapsed_seconds(start, self.model_device, self.codec_device),
+            log_fn,
+            detail=f" ({plan.decode_mode})",
+        )
+
+        total_to_decode = elapsed_seconds(started, self.model_device, self.codec_device)
+        log_fn(f"[runtime] total_to_decode: {total_to_decode:.3f} s")
+        return SamplingResult(
+            audio=audios[0],
+            audios=audios,
+            sample_rate=int(self.codec.sample_rate),
+            stage_timings=plan.stage_timings,
+            total_to_decode=total_to_decode,
+            used_seed=plan.used_seed,
+            messages=plan.messages,
+        )
+
+    def _decode_candidates(self, plan: RequestPlan, latents: torch.Tensor) -> list[torch.Tensor]:
+        """Decode each candidate and cut it to its length: one (1, samples) tensor each."""
+        if plan.decode_mode == "batch":
+            decoded = iter(self._decode(plan, latents))
+        else:
+            decoded = (self._decode(plan, latents[i : i + 1])[0] for i in range(len(latents)))
+        return [
+            audio[:, : self._kept_samples(plan, latent)]
+            for audio, latent in zip(decoded, latents, strict=True)
+        ]
+
+    def _decode(self, plan: RequestPlan, latents: torch.Tensor) -> torch.Tensor:
+        """Decode latents (B, frames, latent_dim) to audio (B, 1, samples) on the CPU."""
+        history = plan.history_latent
+        if len(history) == 0:
+            return self.codec.decode_latent(latents).cpu()
+        # Decode a continuation with one second of its history as left context,
+        # then drop that context from the output.
+        context = history[-FRAMES_PER_SECOND:].to(latents)[None].expand(latents.shape[0], -1, -1)
+        decoded = self.codec.decode_latent(torch.cat((context, latents), 1)).cpu()
+        return decoded[:, :, context.shape[1] * self._hop_length :]
+
+    def _kept_samples(self, plan: RequestPlan, latent: torch.Tensor) -> int:
+        """How many samples of a candidate to keep: its target length, or less if its
+        latent (frames, latent_dim) goes flat before that."""
+        req = plan.req
+        if not bool(req.trim_tail):
+            return plan.target_samples
+        flattening_frame = find_flattening_point(
+            latent,
+            window_size=max(1, int(req.tail_window_size)),
+            std_threshold=float(req.tail_std_threshold),
+            mean_threshold=float(req.tail_mean_threshold),
+        )
+        flattening_samples = int(flattening_frame * self._hop_length)
+        if flattening_samples > 0:
+            return min(plan.target_samples, flattening_samples)
+        return plan.target_samples
+
+
+# One runtime shared by a process, for callers that serve one model at a time.
+_RUNTIME_CACHE_LOCK = threading.Lock()
+_RUNTIME_CACHE_KEY: RuntimeKey | None = None
+_RUNTIME_CACHE_VALUE: InferenceRuntime | None = None
+
+
+def get_cached_runtime(key: RuntimeKey) -> tuple[InferenceRuntime, bool]:
+    """The process-wide runtime for ``key`` and whether this call loaded it.
+
+    A runtime for another key is unloaded once the new one is built.
+    """
+    global _RUNTIME_CACHE_KEY, _RUNTIME_CACHE_VALUE
+    with _RUNTIME_CACHE_LOCK:
+        if _RUNTIME_CACHE_VALUE is not None and _RUNTIME_CACHE_KEY == key:
+            return _RUNTIME_CACHE_VALUE, False
+
+        old_runtime = _RUNTIME_CACHE_VALUE
+        runtime = InferenceRuntime.from_key(key)
+        _RUNTIME_CACHE_KEY = key
+        _RUNTIME_CACHE_VALUE = runtime
+
+    if old_runtime is not None:
+        old_runtime.unload()
+
+    return runtime, True
+
+
+def clear_cached_runtime() -> None:
+    """Unload the process-wide runtime, if there is one."""
+    global _RUNTIME_CACHE_KEY, _RUNTIME_CACHE_VALUE
+    with _RUNTIME_CACHE_LOCK:
+        runtime = _RUNTIME_CACHE_VALUE
+        _RUNTIME_CACHE_KEY = None
+        _RUNTIME_CACHE_VALUE = None
+
+    if runtime is not None:
+        runtime.unload()

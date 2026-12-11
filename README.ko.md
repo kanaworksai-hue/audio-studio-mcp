@@ -26,6 +26,8 @@
 
 보컬이 들어간 곡을 만들려면 선택 사항인 YuE2 모델에 가사와 곡 스타일을 입력하세요. 보컬과 반주는 사용 중인 컴퓨터에서 생성됩니다.
 
+일본어 내레이션이나 대사가 필요하면 선택 사항인 Irodori-TTS 모델을 쓰세요. 설명으로 만든 목소리, 저장한 목소리, 또는 화자 본인의 동의를 받은 목소리로 텍스트를 읽어 줍니다.
+
 <p align="center">
   <img src="docs/assets/demo-en.png" alt="실제 Claude Code 세션: 요청 한 번으로 lo-fi BGM 후보 두 개와 Godot용 심리스 루프 OGG를 만듭니다" width="820">
   <br><sub>실제 세션(영어, 일부 생략). Claude가 루프 길이를 정확히 11마디로 맞춰서 반복해도 박자가 어긋나지 않습니다.</sub>
@@ -43,6 +45,7 @@
 </table>
 
 - **채팅에서 바로 듣기:** Claude Desktop처럼 MCP Apps를 지원하는 클라이언트에서는 결과가 대화 안에 플레이어로 나타납니다. 파일을 열지 않고도 버전을 비교하고, 내보내고, 더 만들어 달라고 할 수 있습니다. [채팅에서 바로 듣기](#-채팅에서-바로-듣기)를 참고하세요.
+- **일본어 음성 합성:** Irodori-TTS v5로 일본어 내레이션, 캐릭터 대사, 게임 대화를 MLX나 CUDA로 로컬에서 생성합니다. 목소리를 글로 설명해 만들고, 저장해 두고 계속 쓸 수 있습니다. [음성 합성 가이드(영어)](docs/speech-generation.md)를 참고하세요.
 - **재현 가능:** 모든 파일에 프롬프트, 시드, 설정을 기록한 `.json` 사이드카 파일이 함께 저장됩니다.
 - **프롬프트 가이드 내장:** 서버가 클라이언트에 공식 Stable Audio 3 프롬프트 형식을 알려 주므로, "삐걱거리는 문 소리 느낌으로 해 줘" 같은 요청도 모델이 알아듣는 프롬프트로 바뀝니다.
 - **업스트림과 동일한 결과:** Mac에서는 같은 시드라면 공식 `sa3` CLI와 비트 단위까지 동일한 결과가 나옵니다. Windows에서는 공식 Stable Audio 3 PyTorch API를 호출합니다.
@@ -74,18 +77,20 @@ MP3 파일은 [`docs/samples/`](docs/samples)에, 프롬프트와 시드는 [`sa
 ```mermaid
 flowchart LR
     U["사용자<br/>“아늑한 카페 BGM 만들어 줘”"] --> C["Claude Code · Desktop<br/>Cursor · 모든 MCP 클라이언트"]
-    C -- "MCP" --> S["audio-studio-mcp<br/>생성 · 편집 · 마무리 · generate_song"]
+    C -- "MCP" --> S["audio-studio-mcp<br/>생성 · 편집 · 마무리<br/>generate_song · generate_speech"]
     S --> M["Stable Audio 3<br/>Apple Silicon에서는 MLX<br/>NVIDIA GPU에서는 PyTorch"]
     S --> Y["YuE2<br/>Metal / CUDA"]
+    S --> I["Irodori-TTS<br/>MLX / CUDA"]
     M --> F["WAV / OGG / FLAC + .json<br/>게임·영상에 바로 사용"]
     Y --> F
+    I --> F
 ```
 
 ## 🚀 빠른 시작
 
 [uv](https://docs.astral.sh/uv/) 0.9.20 이상과 [ffmpeg](https://ffmpeg.org)가 필요합니다. 저장소를 클론할 필요는 없습니다. `uvx`가 배포된 패키지를 내려받아 실행합니다.
 
-아래 단계는 연주곡과 효과음에 쓰는 Stable Audio 3를 설치합니다. 보컬이 들어간 곡을 만들려면 [YuE2 설치 가이드(영어)](docs/song-generation.md#install-when-needed)에 따라 `song-setup`을 실행하세요.
+아래 단계는 연주곡과 효과음에 쓰는 Stable Audio 3를 설치합니다. 보컬이 들어간 곡을 만들려면 [YuE2 설치 가이드(영어)](docs/song-generation.md#install-when-needed)에 따라 `song-setup`을 실행하세요. 일본어 음성 합성이 필요하면 [아래 안내](#선택-사항-일본어-음성-합성-활성화)에 따라 `speech-setup`을 실행하세요.
 
 | | macOS | Windows |
 |---|---|---|
@@ -182,17 +187,41 @@ uvx --python 3.11 --torch-backend cu126 audio-studio-mcp song-setup
 
 운영체제에 맞는 명령을 실행하고 화면에 표시되는 모델 이용 조건을 확인하세요. 같은 명령 끝에 `--check`를 붙이면 다운로드 없이 실행 환경, 가중치와 기기 상태를 확인할 수 있습니다. MCP 서버를 한 번만 등록하면 두 모델을 모두 사용할 수 있습니다.
 
+### 선택 사항: 일본어 음성 합성 활성화
+
+일본어 음성 합성에는 Irodori-TTS v5 Small(MIT 라이선스)을 사용합니다. Apple Silicon Mac과 NVIDIA CUDA GPU가 있는 Windows에서 동작하며, Stable Audio 3나 YuE2를 설치하지 않아도 됩니다. 먼저 다운로드 없이 기기와 설치된 파일을 확인하세요.
+
+```bash
+# macOS
+uvx --python 3.11 audio-studio-mcp speech-setup --check
+```
+
+```powershell
+# Windows
+uvx --python 3.11 --torch-backend cu126 audio-studio-mcp speech-setup --check
+```
+
+그다음 `--check`를 빼고 같은 명령을 실행하세요. setup이 모델의 윤리적 사용 제한을 보여 주며, `yes`를 입력해야 설치가 진행됩니다. 다운로드 크기는 약 5.2 GB입니다. 정밀도를 Auto로 두면 16-bit가, 메모리가 16 GB 미만인 Mac에서는 8-bit가 선택됩니다. 직접 고르려면 `--precision`(`fp32`, `16bit`, Mac에서는 `8bit`도 가능)을 붙이세요. 정밀도, 메모리, 디스크 용량은 [음성 합성 가이드(영어)](docs/speech-generation.md)를 참고하세요. MCP 서버는 다시 등록할 필요가 없습니다.
+
+> [!IMPORTANT]
+> [Irodori-TTS v5 Small 모델 카드](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md)에는 다음 네 가지 윤리적 사용 제한이 있으며, setup 중에 이 제한에 동의해야 합니다.
+> 1. 본인의 명시적인 동의 없이 다른 사람의 목소리를 복제하거나 그 사람을 사칭하지 마세요.
+> 2. 사람을 속이거나 허위 정보를 퍼뜨리기 위한 딥페이크나 합성 음성을 만들지 마세요.
+> 3. 텍스트나 설명으로 만든 목소리가 우연히 실존 인물과 비슷할 수 있습니다. 모델이 특정 인물을 재현하도록 학습된 것은 아닙니다.
+> 4. 개발자는 오용에 따른 어떠한 책임도 지지 않습니다. 거주 지역의 법령을 지킬 책임은 사용자에게 있습니다.
+
 > [!TIP]
 > **에이전트에게 설치를 맡기세요.** Claude Code에 다음 문장을 붙여 넣으세요:
 > *"Audio Studio MCP 서버(https://github.com/kanaworksai-hue/audio-studio-mcp) 설치해 줘. README대로 하되 AI 에이전트용 참고 사항도 꼭 따라 줘."*
 >
-> 보컬이 들어간 곡도 필요하면 요청에 함께 적어 주세요.
+> 보컬이 들어간 곡이나 일본어 음성도 필요하면 요청에 함께 적어 주세요.
 >
 > **AI 에이전트용 참고 사항:**
 > - 사용자가 연주곡이나 효과음을 원하면 운영체제에 맞는 `setup -y` 명령으로 Stable Audio 3를 설치하세요. 모델 다운로드에 충분한 시간을 두세요.
 > - Windows에서는 접근이 제한된 Stable Audio 3 가중치를 받으려면 사용자가 자신의 Hugging Face 계정으로 로그인해야 합니다. setup이 로그인 절차를 출력하고 멈추면 그 내용을 사용자에게 전달하고, 사용자가 완료했다고 말할 때까지 기다린 뒤 setup을 다시 실행하세요. 사용자에게 토큰을 채팅에 붙여 넣으라고 절대 요청하지 마세요.
 > - 보컬이 들어간 곡이 필요하면 먼저 해당 플랫폼의 `song-setup` 명령에 `--check`를 붙여 실행하세요. YuE2 설치가 필요하면 사용자에게 모델 이용 조건과 다운로드 용량을 알려 주세요. 비대화형 설치에서는 사용자가 YuE2 이용 조건에 동의한 뒤에만 `--accept-license`를 추가하세요. 설치 후 `--check`를 다시 실행하세요.
-> - 두 설치 방식 모두 MCP 서버 등록은 한 번이면 됩니다. BGM과 효과음에는 `generate_audio`를 사용하세요. 보컬이 들어간 곡에는 원래 가사와 곡 스타일을 `generate_song`에 넘기고, 반환된 작업 ID로 `song_status`를 조회해 `done`, `error` 또는 `cancelled` 상태가 될 때까지 확인하세요. `done`이면 WAV 파일을 받을 수 있습니다.
+> - 일본어 음성이 필요하면 먼저 운영체제에 맞는 `speech-setup` 명령에 `--check`를 붙여 실행하세요. 설치가 필요하면 `speech-setup`이 출력하는 윤리적 사용 제한과 다운로드 크기를 사용자에게 보여 주세요. 사용자 대신 동의해서는 안 됩니다. 사용자가 직접 읽고 동의한다고 답한 뒤에만 `--accept-terms`를 붙이세요. 설치가 끝나면 `--check`를 다시 실행하세요.
+> - 어떤 설치 방식이든 MCP 서버 등록은 한 번이면 됩니다. BGM과 효과음에는 `generate_audio`를 사용하세요. 보컬이 들어간 곡에는 원래 가사와 곡 스타일을 `generate_song`에 넘기고, 반환된 작업 ID로 `song_status`를 조회해 `done`, `error` 또는 `cancelled` 상태가 될 때까지 확인하세요. `done`이면 WAV 파일을 받을 수 있습니다. 일본어 음성에는 `generate_speech`를 쓰고, 텍스트 맨 앞에 `[calm, measured narration]` 같은 영어 말투 태그를 붙이세요.
 
 ### 다른 방법: 소스에서 설치
 
@@ -276,6 +305,7 @@ macOS에서는 로그인 없이 익명으로 다운로드합니다. `hf auth log
 - "카페 장면에 깔 lo-fi BGM 루프 만들어 줘. 85 BPM에 60초, 후보는 3개."
 - "돌로 된 복도에서 무거운 나무 문이 쾅 닫히는 소리가 필요해. Godot에서 쓸 수 있게 OGG로 내보내 줘."
 - "이 트랙 90초로 늘리고 −16 LUFS로 노멀라이즈해 줘."
+- "이 매장 안내 방송을 일본어로, 밝고 친근한 여성 목소리로 읽어 줘. 버전은 2개."
 
 ## 🧰 도구
 
@@ -285,6 +315,8 @@ macOS에서는 로그인 없이 익명으로 다운로드합니다. `hf auth log
 | `generate_song` | YuE2로 가사와 곡 스타일을 바탕으로 보컬과 반주 생성 |
 | `song_status` | 노래 생성 작업의 진행 상황 및 결과 확인 |
 | `cancel_song` | 대기 중이거나 실행 중인 노래 생성 작업 취소 |
+| `generate_speech` | Irodori-TTS로 텍스트를 일본어 음성으로 합성. 목소리는 저장한 목소리, 동의를 받은 참조 오디오, 목소리 설명 중 하나로 지정하고 말투 설명도 추가 가능. 한 번에 1–4개 버전, 재생성(replay) 지원 |
+| `voices` | 동의를 받은 오디오(생성한 WAV도 가능)로 목소리를 저장하고, 저장한 목소리를 조회하거나 삭제 |
 | `edit_audio` | `variation`(클립 전체 스타일 변경), `inpaint`(특정 구간 재생성), `continue`(연장). 후보 1–4개 |
 | `process_audio` | 자르기 → 무음 제거 → 모노 변환 → 리샘플링 / 라우드니스 → 심리스 루프 → 페이드 → 피크 노멀라이즈 또는 상한 → WAV / OGG / FLAC. 원본 파일은 건드리지 않습니다 |
 | `unload_models` | 모델이 쓰는 메모리를 즉시 해제 |
@@ -298,12 +330,14 @@ macOS에서는 로그인 없이 익명으로 다운로드합니다. `hf auth log
 - **`peak_ceiling_db`**(기본값 −1): 안전 상한입니다. 이를 넘는 피크만 낮추고, 작은 소리를 키우지는 않습니다. 노멀라이즈는 `process_audio`로 하세요.
 - **`process_audio` 노멀라이즈**: 효과음에는 보통 `peak`를 씁니다. `loudness`는 목표 LUFS에 맞추며, 스트리밍/영상은 −14, 게임 BGM은 −16, 방송은 −23입니다.
 
-생성된 파일은 44.1 kHz 24-bit 스테레오 WAV이며, 출력 폴더(`~/AudioStudio`, 소스 설치에서는 `outputs/`. `AUDIO_STUDIO_OUTPUT_DIR` 참고)에 저장됩니다. 각 파일 옆에는 `<name>.json`이 함께 생기고, 후처리한 파일에는 원본의 생성 정보가 `source` 항목에 남습니다.
+- **`generate_speech`**: `text` 맨 앞에 `[calm, measured narration]` 같은 영어 말투 태그를 붙이세요. 목소리는 `voice`, `reference_audio`, `voice_caption` 중 하나로 지정합니다. `precision`은 `auto`, `fp32`, `16bit`, `8bit`(Mac 전용) 중에서 지정합니다. 자세한 내용은 [음성 합성 가이드(영어)](docs/speech-generation.md#generate-speech)를 참고하세요.
+
+생성된 파일은 44.1 kHz 24-bit 스테레오 WAV(음성은 48 kHz 24-bit 모노 WAV)이며, 출력 폴더(`~/AudioStudio`, 소스 설치에서는 `outputs/`. `AUDIO_STUDIO_OUTPUT_DIR` 참고)에 저장됩니다. 각 파일 옆에는 `<name>.json`이 함께 생기고, 후처리한 파일에는 원본의 생성 정보가 `source` 항목에 남습니다.
 </details>
 
 ## 🌐 Web UI
 
-채팅보다 클릭이 편하신가요? 같은 서버에 로컬 웹 페이지도 들어 있습니다. BGM과 효과음 생성, 후보 비교, 편집(변형 만들기, 일부 교체, 연장), 게임·영상용 내보내기까지 브라우저에서 할 수 있고, 지금까지 만든 결과물은 라이브러리에서 한눈에 볼 수 있습니다.
+채팅보다 클릭이 편하신가요? 같은 서버에 로컬 웹 페이지도 들어 있습니다. BGM, 효과음, 노래, 일본어 음성 생성, 후보 비교, 편집(변형 만들기, 일부 교체, 연장), 게임·영상용 내보내기까지 브라우저에서 할 수 있고, 지금까지 만든 결과물은 라이브러리에서 한눈에 볼 수 있습니다.
 
 <p align="center">
 <picture>
@@ -339,9 +373,20 @@ claude mcp add --scope user --transport http audio-studio http://127.0.0.1:8765/
 
 웹 UI의 **Songs** 탭과 MCP 도구 `generate_song`으로, 선택 사항인 YuE2 모델을 사용해 가사로 보컬과 반주를 만들 수 있습니다. Apple Silicon Mac과 NVIDIA CUDA GPU가 있는 Windows x64에서 동작합니다. 메모리와 VRAM 측정값은 Auto의 추천에 사용됩니다. 설치된 프로필은 어느 쪽이든 수동으로 실행해 볼 수 있습니다. 모델 이용 조건, 다운로드 크기, Auto 설정은 [노래 설치 및 사용 가이드(영어)](docs/song-generation.md)를 참고하세요.
 
+### 일본어 음성
+
+**Speech** 탭에서는 선택 사항인 Irodori-TTS 모델로 일본어 텍스트를 음성으로 만듭니다. 텍스트를 입력하고(예문 칩으로 바로 시작할 수도 있습니다) 목소리를 고르세요. 목소리는 글로 설명하거나, 저장한 목소리에서 고르거나, 출력 폴더에 있는 참조 오디오로 지정합니다. 참조 오디오를 쓰려면 동의 확인란에 체크해야 합니다. 필요하면 말투 설명을 더하고, 정밀도(Auto, FP32, 16-bit, Mac에서는 8-bit도 가능)를 골라 1–4개 버전을 만드세요. 시드와 파일 이름은 고급 설정에 있습니다. 결과는 목소리로 저장해 재사용하거나, 내보내거나, 다시 생성할 수 있습니다. 라이브러리에는 Speech 필터가 있으며, 기록된 시드와 정밀도로 음성을 재생성할 수 있습니다. 음성 합성을 아직 설치하지 않았다면 탭에 복사용 `speech-setup` 명령이 표시됩니다. [음성 합성 가이드(영어)](docs/speech-generation.md)를 참고하세요.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/webui-speech-en-dark.png">
+  <img src="docs/assets/webui-speech-en-light.png" alt="웹 UI의 Speech 페이지: 말투 태그가 붙은 일본어 텍스트, 설명으로 만든 목소리, 비교 중인 두 버전" width="820">
+</picture>
+</p>
+
 ## 💬 채팅에서 바로 듣기
 
-[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)를 지원하는 클라이언트에서는 `generate_audio`, `edit_audio`, `process_audio`, `generate_song`의 결과가 대화 안에 플레이어로 바로 나타납니다. 파일을 직접 열 필요가 없습니다. 노래 카드는 WAV 파일이 완성될 때까지 진행 상황을 표시합니다.
+[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)를 지원하는 클라이언트에서는 `generate_audio`, `edit_audio`, `process_audio`, `generate_song`, `generate_speech`의 결과가 대화 안에 플레이어로 바로 나타납니다. 파일을 직접 열 필요가 없습니다. 노래 카드는 WAV 파일이 완성될 때까지 진행 상황을 표시합니다.
 
 <p align="center">
 <picture>
@@ -380,9 +425,10 @@ claude mcp add --scope user --transport http audio-studio http://127.0.0.1:8765/
 | `AUDIO_STUDIO_MLX_CACHE_GB` | `1` | macOS: MLX 버퍼 캐시 상한. 제한하지 않으면 긴 생성 후 캐시에 약 6 GB가 남을 수 있습니다 |
 | `AUDIO_STUDIO_DEVICE` | 사용 가능하면 `cuda` | Windows/Linux: PyTorch 디바이스. 예: `cuda`, `cuda:1`, `cpu` |
 | `AUDIO_STUDIO_SA3_DIR` | setup이 받은 런타임(소스 설치: `<repo>/vendor/stable-audio-3`) | 다른 stable-audio-3 체크아웃 사용 |
-| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`, Windows `%LOCALAPPDATA%\audio-studio-mcp` | setup이 Stable Audio 3 런타임(약 1 MB)을 두는 위치. 가중치는 Hugging Face 캐시에 그대로 있습니다 |
+| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`, Windows `%LOCALAPPDATA%\audio-studio-mcp` | setup이 Stable Audio 3 런타임(약 1 MB)을 두는 위치. Stable Audio 3 가중치는 Hugging Face 캐시에 그대로 있습니다. 일본어 음성 모델과 저장한 목소리도 이 위치에 있습니다 |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`, `sa3-mlx`(Apple Silicon) 또는 `sa3-torch`(PyTorch, NVIDIA) |
 | `AUDIO_STUDIO_FFMPEG` | `PATH`의 `ffmpeg` | ffmpeg 경로 |
+| `AUDIO_STUDIO_SPEECH_PRECISION` | `auto` | 호출 시 지정하지 않았을 때 쓰는 일본어 음성 합성 정밀도: `auto`, `fp32`, `16bit`, `8bit`(Mac 전용). Auto는 `16bit`, 메모리가 16 GB 미만인 Mac에서는 `8bit`를 고릅니다 |
 | `AUDIO_STUDIO_CHAT_PLAYER` | `auto` | [채팅 플레이어](#-채팅에서-바로-듣기): `auto`는 MCP Apps 지원을 알리는 클라이언트에서 사용, `off`는 모든 클라이언트에서 텍스트만, `on`은 지원을 알리지 않지만 MCP Apps를 표시하는 클라이언트에서도 사용(이때 MCP Apps를 지원하지 않는 클라이언트의 도구 목록에는 플레이어용 보조 도구가 나타남) |
 
 `claude mcp add ... -e NAME=value`로 전달하거나 클라이언트 설정의 `env` 블록에 넣으세요.
@@ -426,6 +472,8 @@ Windows + RTX 3060 12 GB, medium 모델:
 
 Mac에서는 모델이 로드된 상태에서 메모리를 약 5–7 GB 사용합니다. RTX 3060에서는 medium 모델의 VRAM 사용량이 최대 약 5.3 GB였습니다. 모델은 유휴 시간이 지나거나 `unload_models`를 호출하면 해제됩니다.
 
+일본어 음성 합성은 정밀도에 따라 Mac에서 메모리 약 2–3.5 GB, Windows에서 VRAM 약 5.5–8 GB를 사용합니다. 음성 합성 가이드의 [Memory and time(영어)](docs/speech-generation.md#memory-and-time)을 참고하세요.
+
 ## 📝 프롬프트 작성 팁
 
 <details>
@@ -444,6 +492,18 @@ Mac에서는 모델이 로드된 상태에서 메모리를 약 5–7 GB 사용�
 전체 가이드는 서버 instructions에 담겨 클라이언트에도 전달됩니다.
 </details>
 
+<details>
+<summary><b>일본어 음성</b></summary>
+
+1. **맨 앞에 영어 말투 태그를 붙이세요.** `[calm, measured narration]`처럼 대괄호로 씁니다. 태그가 없으면 밋밋하게 읽기 쉽습니다.
+2. **일부 구간만 말투를 바꾸려면** 짝을 이루는 태그로 감싸세요: `<whisper>`, `<emphasis>`, `<soft>`, `<fast>`, `<slow>`, `<stress>`, `<forceful>`. 예: `<whisper>ここだけの話です。</whisper>`
+3. **목소리 설명과 말투 설명은 일본어로 쓰세요.**
+4. **읽는 법을 지정하려면** 가나로 쓰거나 루비 표기 `｜漢字《よみ》`를 쓰세요. `¥1,980`은 `1,980円`으로 읽습니다. 헷갈리기 쉬운 조수사, 이름, 분수는 발음대로 적으세요.
+5. **긴 텍스트**는 줄바꿈과 문장 부호를 기준으로 나눈 뒤, 앞부분에 이어지도록 차례로 생성해 파일 하나로 합칩니다.
+
+자세한 내용은 [음성 합성 가이드(영어)](docs/speech-generation.md#writing-tips)를 참고하세요.
+</details>
+
 ## ❓ 자주 묻는 질문
 
 <details>
@@ -454,6 +514,8 @@ Mac에서는 모델이 로드된 상태에서 메모리를 약 5–7 GB 사용�
 **Linux:** NVIDIA GPU라면 같은 PyTorch 백엔드를 쓰므로 동작할 것으로 보이지만, 테스트하지는 않았습니다. `cuda` extra를 사용하세요: `uvx --python 3.11 --torch-backend cu126 --from "audio-studio-mcp[cuda]" audio-studio-mcp setup`. Hugging Face 로그인 방법은 Windows와 같습니다.
 
 **Intel Mac과 AMD GPU**는 지원하지 않습니다.
+
+일본어 음성 합성은 Apple Silicon Mac과 NVIDIA GPU가 있는 Windows에서만 동작합니다.
 </details>
 
 <details>
@@ -469,15 +531,35 @@ Rosetta로 실행되는 x86_64 Python(예: `/usr/local` 아래의 오래된 Inte
 </details>
 
 <details>
+<summary><b>영어나 다른 언어도 읽을 수 있나요?</b></summary>
+
+음성 합성은 일본어용입니다. Irodori-TTS에 영어 텍스트를 입력할 수는 있지만 품질이 눈에 띄게 떨어집니다. 말투 태그는 영어로, 텍스트와 설명은 일본어로 쓸 때 가장 좋은 결과가 나옵니다.
+</details>
+
+<details>
+<summary><b>음성 합성 정밀도는 무엇을 고르면 되나요?</b></summary>
+
+특별한 이유가 없다면 Auto로 두세요. Auto는 16-bit를, 메모리가 16 GB 미만인 Mac에서는 8-bit를 씁니다. 완성본에는 16-bit, 원본 전체 정밀도 가중치를 쓰고 싶을 때는 `fp32`, Mac에서 초안을 만들거나 메모리가 부족할 때는 8-bit를 고르세요. 재생성(replay)은 항상 파일에 기록된 정밀도를 사용합니다. 사용할 정밀도는 각각 `speech-setup --precision`으로 미리 설치해 두세요.
+</details>
+
+<details>
+<summary><b>녹음된 목소리를 복제할 수 있나요?</b></summary>
+
+목소리 주인의 명시적인 동의가 있을 때만 가능합니다. 참조 오디오와 저장한 목소리는 자신의 목소리, 사용 허락을 받은 목소리, 직접 디자인해 생성한 목소리에 쓰는 기능입니다. 사칭, 딥페이크, 사람을 속이려는 음성은 모델의 윤리적 사용 제한에 어긋납니다. 웹 UI는 참조 오디오를 쓰기 전에 동의 여부를 확인합니다. 설명으로 만든 목소리도 우연히 실존 인물과 비슷할 수 있습니다.
+</details>
+
+<details>
 <summary><b>생성한 오디오를 상업적으로 사용할 수 있나요?</b></summary>
 
-프로젝트 코드는 MIT 라이선스입니다. 상업적으로 이용하기 전에 생성에 사용한 모델의 약관을 확인하세요. [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized) / [YuE2(영어)](docs/song-generation.md#install-when-needed).
+프로젝트 코드는 MIT 라이선스입니다. 상업적으로 이용하기 전에 생성에 사용한 모델의 약관을 확인하세요. [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized) / [YuE2(영어)](docs/song-generation.md#install-when-needed) / [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md)(MIT 라이선스, 윤리적 사용 제한 있음).
 </details>
 
 <details>
 <summary><b>메모리 8 GB Mac에서도 쓸 수 있나요?</b></summary>
 
 테스트하지 않았습니다. medium 모델은 로드하면 약 5–7 GB를 쓰므로 16 GB를 권장합니다. 작은 `sm-music` / `sm-sfx` 모델은 더 가볍습니다.
+
+일본어 음성 합성은 그보다도 가볍습니다. 메모리가 16 GB 미만인 Mac에서는 Auto가 8-bit 모델을 고르고, 이때 워커는 메모리를 약 1.9 GB 사용합니다. 음성을 합성하기 전에 로드되어 있던 Stable Audio 3 모델을 해제합니다. 음성 워커가 멈추면 메모리를 많이 쓰는 다른 앱을 닫아 보세요.
 </details>
 
 <details>
@@ -494,6 +576,7 @@ Rosetta로 실행되는 x86_64 Python(예: `/usr/local` 아래의 오래된 Inte
 - [x] `uvx` 명령 하나로 설치
 - [x] 채팅에서 바로 듣기(MCP Apps 플레이어)
 - [x] 가사로 보컬이 들어간 곡을 로컬에서 생성(YuE2, macOS Metal 및 Windows CUDA)
+- [x] 목소리를 저장할 수 있는 로컬 일본어 음성 합성(Irodori-TTS, Apple Silicon의 MLX 및 Windows의 CUDA)
 - [ ] LoRA 지원(업스트림 런타임은 이미 지원)
 
 이슈와 PR은 언제든 환영합니다.
@@ -526,6 +609,8 @@ src/audio_studio_mcp/
   firstrun.py          `audio-studio-mcp setup`
   weights.py           모델 가중치: 다운로드 여부 확인, 다운로드
   prompts.py           프롬프트 구성과 클라이언트에 보내는 instructions
+  speech_setup.py      `audio-studio-mcp speech-setup`
+  speech/              일본어 음성 합성: 내장된 Irodori-TTS와 DACVAE 추론 코드, MLX와 PyTorch 백엔드, 저장한 목소리
   post.py              후처리와 내보내기
   backends/base.py     백엔드 인터페이스
   backends/sa3_mlx.py  Apple Silicon용 Stable Audio 3(MLX)
@@ -542,11 +627,14 @@ src/audio_studio_mcp/
 - **Stable Audio 3 런타임:** `setup`이 고정된 커밋으로 받아 옵니다(설치 스크립트는 `vendor/`에 받음). © Stability AI, MIT 라이선스입니다.
 - **Stable Audio 3 모델 가중치:** [Stability AI Community License](https://huggingface.co/stabilityai/stable-audio-3-optimized)가 적용됩니다. Hugging Face에서 다운로드되며(macOS: `stable-audio-3-optimized`, Windows: `stable-audio-3-medium`과 소형 모델), 이 저장소에는 포함되지 않습니다.
 - YuE2 모델 가중치와 실행 환경은 필요할 때 설치합니다. [이용 조건과 설치 가이드(영어)](docs/song-generation.md#install-when-needed)를 참고하세요.
+- **Irodori-TTS:** `src/audio_studio_mcp/speech/irodori/`의 추론 코드는 [Irodori-TTS](https://github.com/Aratako/Irodori-TTS)(© 2026 Aratako, MIT 라이선스)를 바탕으로 합니다. [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md) 가중치(MIT 라이선스, 윤리적 사용 제한 있음)는 `speech-setup`이 내려받으며, 이 저장소에서 배포하지 않습니다.
+- **DACVAE 코덱:** `src/audio_studio_mcp/speech/dacvae/`의 모듈은 [DACVAE](https://github.com/facebookresearch/dacvae)(© Meta Platforms, Inc. and affiliates, Apache-2.0)를 바탕으로 합니다(해당 디렉터리의 `NOTICE` 참고). Aratako가 공개한 [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/tree/47376ee24834d7a05a48ebabfe3cde29b3c5e214) 가중치(MIT 라이선스)는 `speech-setup`이 내려받습니다.
+- **[speech.cpp](https://github.com/nyosegawa/speech.cpp)(MIT 라이선스)에 감사드립니다.** 목소리 캐시, 참조 오디오 −16 LUFS 노멀라이즈, 문단 단위 이어 생성의 설계 아이디어를 참고했으며, 코드는 가져오지 않았습니다.
 - **브랜드:** KanaWorks_AI 이름, 로고, Kana 캐릭터는 © 東京AI映像合同会社(Tokyo AI Visuals LLC)이며 MIT 라이선스 대상이 **아닙니다**. [docs/brand](docs/brand/README.md)를 참고하세요.
 - **글꼴:** 웹 UI에는 IBM Plex Sans(© IBM Corp., SIL Open Font License 1.1)가 포함되어 있습니다([`OFL.txt`](src/audio_studio_mcp/static/fonts/OFL.txt)). 웹 UI의 Kana 이미지([`static/brand`](src/audio_studio_mcp/static/brand/README.md))에는 위의 브랜드 항목이 적용됩니다.
-- **기반 기술:** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3), [MLX](https://github.com/ml-explore/mlx), [PyTorch](https://pytorch.org), [Model Context Protocol](https://modelcontextprotocol.io).
+- **기반 기술:** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3), [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), [MLX](https://github.com/ml-explore/mlx), [PyTorch](https://pytorch.org), [Model Context Protocol](https://modelcontextprotocol.io).
 
-이 프로젝트는 독립 프로젝트이며, Stability AI, Apple, NVIDIA, Anthropic과 제휴 관계가 없고 이들의 승인을 받은 것도 아닙니다.
+이 프로젝트는 독립 프로젝트이며, Stability AI, Irodori-TTS 개발자, Meta, Apple, NVIDIA, Anthropic과 제휴 관계가 없고 이들의 승인을 받은 것도 아닙니다.
 
 <br>
 

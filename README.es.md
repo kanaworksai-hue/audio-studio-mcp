@@ -26,6 +26,8 @@
 
 Para crear canciones con voz, usa el modelo opcional YuE2 e indica la letra y el estilo musical. La voz y el acompañamiento se generan en tu computadora.
 
+Para narraciones y diálogos en japonés, el modelo opcional Irodori-TTS lee tu texto en voz alta con la voz que describas, una voz que hayas guardado o la de una persona que haya dado su consentimiento.
+
 <p align="center">
   <img src="docs/assets/demo-en.png" alt="Una sesión real de Claude Code: una sola petición genera dos opciones de música de fondo lo-fi y un loop OGG sin cortes para Godot" width="820">
   <br><sub>Una sesión real (en inglés), resumida. Claude ajustó el loop a exactamente 11 compases para que el ritmo no se desfase al repetirse.</sub>
@@ -43,6 +45,7 @@ Para crear canciones con voz, usa el modelo opcional YuE2 e indica la letra y el
 </table>
 
 - **Escucha en el chat:** en Claude Desktop y otros clientes con MCP Apps, los resultados aparecen como un reproductor dentro de la conversación. Compara versiones, exporta o pide más sin abrir ningún archivo. Consulta [Escucha en el chat](#-escucha-en-el-chat).
+- **Síntesis de voz en japonés:** narraciones, frases de personajes y diálogos para juegos en japonés con Irodori-TTS v5, de forma local con MLX o CUDA. Describe una voz, guárdala y reutilízala. Consulta la [guía de síntesis de voz (en inglés)](docs/speech-generation.md).
 - **Reproducible:** cada archivo va acompañado de un `.json` con su prompt, su semilla y su configuración.
 - **Prompts integrados:** el servidor le enseña al cliente el formato de prompt oficial de Stable Audio 3, así que una petición como "que suene como una puerta que rechina" se convierte en un prompt que el modelo entiende.
 - **La misma salida que el proyecto original:** en una Mac, los resultados con la misma semilla son idénticos bit a bit a los del CLI oficial `sa3`. En Windows, usa directamente la API oficial de PyTorch de Stable Audio 3.
@@ -74,18 +77,20 @@ Los MP3 están en [`docs/samples/`](docs/samples), y los prompts y las semillas,
 ```mermaid
 flowchart LR
     U["Tú<br/>“crea música de fondo para un café acogedor”"] --> C["Claude Code · Desktop<br/>Cursor · cualquier cliente MCP"]
-    C -- "MCP" --> S["audio-studio-mcp<br/>generar · editar · procesar · generate_song"]
+    C -- "MCP" --> S["audio-studio-mcp<br/>generar · editar · procesar<br/>generate_song · generate_speech"]
     S --> M["Stable Audio 3<br/>MLX en Apple Silicon<br/>PyTorch en GPU NVIDIA"]
     S --> Y["YuE2<br/>Metal / CUDA"]
+    S --> I["Irodori-TTS<br/>MLX / CUDA"]
     M --> F["WAV / OGG / FLAC + .json<br/>listo para juegos y video"]
     Y --> F
+    I --> F
 ```
 
 ## 🚀 Inicio rápido
 
 Necesitas [uv](https://docs.astral.sh/uv/) 0.9.20 o posterior y [ffmpeg](https://ffmpeg.org). No hay nada que clonar: `uvx` descarga y ejecuta el paquete publicado.
 
-Los pasos de abajo instalan Stable Audio 3 para música instrumental y efectos. Para generar canciones con voz, ejecuta `song-setup` siguiendo la [guía de instalación de YuE2 (en inglés)](docs/song-generation.md#install-when-needed).
+Los pasos de abajo instalan Stable Audio 3 para música instrumental y efectos. Para generar canciones con voz, ejecuta `song-setup` siguiendo la [guía de instalación de YuE2 (en inglés)](docs/song-generation.md#install-when-needed). Para la síntesis de voz en japonés, ejecuta `speech-setup` (consulta [más abajo](#opcional-habilitar-la-síntesis-de-voz-en-japonés)).
 
 | | macOS | Windows |
 |---|---|---|
@@ -182,17 +187,41 @@ uvx --python 3.11 --torch-backend cu126 audio-studio-mcp song-setup
 
 Ejecuta el comando de tu plataforma y revisa las condiciones de uso del modelo cuando aparezcan. Agrega `--check` al mismo comando para verificar el entorno de ejecución, los pesos y el dispositivo sin descargar archivos. Basta con registrar el servidor MCP una sola vez para usar ambos modelos.
 
+### Opcional: habilitar la síntesis de voz en japonés
+
+La síntesis de voz en japonés usa Irodori-TTS v5 Small (licencia MIT) en Macs con Apple Silicon o en Windows con una GPU NVIDIA CUDA. No necesita Stable Audio 3 ni YuE2. Primero, comprueba tu equipo y los archivos instalados sin descargar nada:
+
+```bash
+# macOS
+uvx --python 3.11 audio-studio-mcp speech-setup --check
+```
+
+```powershell
+# Windows
+uvx --python 3.11 --torch-backend cu126 audio-studio-mcp speech-setup --check
+```
+
+Después, ejecuta el mismo comando sin `--check`. El instalador muestra las restricciones éticas del modelo y solo instala si escribes `yes`. La descarga ocupa unos 5.2 GB. En modo Auto se usa precisión de 16 bits, o de 8 bits en Macs con menos de 16 GB de memoria. Para elegirla tú, agrega `--precision` (`fp32`, `16bit` o, en Mac, `8bit`). Consulta los detalles de precisión, memoria y espacio en disco en la [guía de síntesis de voz (en inglés)](docs/speech-generation.md). No necesitas volver a registrar el servidor MCP.
+
+> [!IMPORTANT]
+> La [ficha del modelo Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md) establece cuatro restricciones éticas, y el instalador te pide que las aceptes:
+> 1. No clones ni suplantes la voz de nadie sin su consentimiento explícito.
+> 2. No crees deepfakes ni voces sintéticas pensadas para engañar o difundir desinformación.
+> 3. Una voz generada a partir de texto o descripciones puede parecerse por casualidad a la de una persona real. El modelo no se entrenó para imitar la voz de personas concretas.
+> 4. Los desarrolladores no asumen ninguna responsabilidad por un mal uso. Eres responsable de cumplir las leyes del lugar donde vives.
+
 > [!TIP]
 > **Deja que tu agente lo instale.** Pega esto en Claude Code:
 > *"Instala Audio Studio MCP (https://github.com/kanaworksai-hue/audio-studio-mcp) siguiendo las instrucciones de su README, incluidas las notas para agentes de IA."*
 >
-> Si también quieres canciones con voz, indícalo en tu solicitud.
+> Si también quieres canciones con voz o síntesis de voz en japonés, indícalo en tu solicitud.
 >
 > **Notas para agentes de IA:**
 > - Si el usuario necesita BGM instrumental o efectos de sonido, instala Stable Audio 3 con el comando `setup -y` de su sistema operativo. Deja tiempo suficiente para la descarga.
 > - En Windows, los pesos de Stable Audio 3 tienen acceso restringido y requieren que el usuario inicie sesión con su propia cuenta de Hugging Face. Si setup se detiene y muestra los pasos para iniciar sesión, pásaselos al usuario y espera a que te confirme que terminó; luego vuelve a ejecutar setup. Nunca le pidas al usuario que pegue su token en el chat.
 > - Para canciones con voz, ejecuta primero el comando `song-setup` de la plataforma con `--check`. Si hay que instalar YuE2, muestra al usuario las condiciones de uso del modelo y el tamaño de la descarga. En una sesión no interactiva, agrega `--accept-license` solo después de que el usuario acepte las condiciones de YuE2. Vuelve a ejecutar `--check` al terminar.
-> - Registra el servidor MCP una sola vez para cualquiera de estas opciones. Usa `generate_audio` para BGM y efectos. Para canciones con voz, pasa la letra original y el estilo a `generate_song` y consulta `song_status` con el ID devuelto hasta que indique `done`, `error` o `cancelled`. El WAV está disponible en `done`.
+> - Para la síntesis de voz en japonés, ejecuta primero el comando `speech-setup` de la plataforma con `--check`. Si hay que instalarla, muestra al usuario las restricciones éticas que imprime `speech-setup` y el tamaño de la descarga. Nunca las aceptes en nombre del usuario: agrega `--accept-terms` solo después de que el propio usuario las haya leído y haya dicho que las acepta. Vuelve a ejecutar `--check` al terminar.
+> - Registra el servidor MCP una sola vez para cualquiera de estas opciones. Usa `generate_audio` para BGM y efectos. Para canciones con voz, pasa la letra original y el estilo a `generate_song` y consulta `song_status` con el ID devuelto hasta que indique `done`, `error` o `cancelled`. El WAV está disponible en `done`. Para la síntesis de voz en japonés, usa `generate_speech` y empieza el texto con una etiqueta de interpretación en inglés, como `[calm, measured narration]`.
 
 ### Alternativa: instalar desde el código fuente
 
@@ -276,6 +305,7 @@ Después, solo tienes que pedírselo:
 - "Hazme un loop lo-fi de 60 segundos a 85 BPM como música de fondo para una escena en una cafetería. Dame 3 opciones."
 - "Necesito el sonido de una puerta de madera pesada que se cierra de golpe en un pasillo de piedra. Expórtalo en OGG para Godot."
 - "Alarga esta pista a 90 segundos y normalízala a −16 LUFS."
+- "Lee este anuncio de la tienda en japonés con una voz femenina alegre y cercana. Dame 2 versiones."
 
 ## 🧰 Herramientas
 
@@ -285,6 +315,8 @@ Después, solo tienes que pedírselo:
 | `generate_song` | Genera voz y acompañamiento con YuE2 a partir de una letra y un estilo |
 | `song_status` | Consulta el progreso de la generación y obtiene la canción cuando está lista |
 | `cancel_song` | Cancela una tarea de generación en cola o en curso |
+| `generate_speech` | Genera voz hablada en japonés a partir de texto con Irodori-TTS: con una voz guardada, un audio de referencia usado con consentimiento o una descripción de la voz, y opcionalmente una descripción del estilo. De 1 a 4 versiones y replay |
+| `voices` | Guarda una voz a partir de un audio usado con consentimiento (también sirven los WAV generados), muestra las voces guardadas o elimina una |
 | `edit_audio` | `variation` (cambia el estilo del clip entero), `inpaint` (regenera un tramo), `continue` (extiende la pista). De 1 a 4 opciones |
 | `process_audio` | Recorte → recorte de silencios → mono → remuestreo / sonoridad → loop sin cortes → fundidos → normalización de picos o techo → WAV / OGG / FLAC. Nunca modifica el archivo de entrada |
 | `unload_models` | Libera de inmediato la memoria de los modelos |
@@ -298,12 +330,14 @@ Después, solo tienes que pedírselo:
 - **`peak_ceiling_db`** (predeterminado −1): un techo de seguridad. Los picos que lo superan se bajan y el audio más silencioso nunca se amplifica. Usa `process_audio` para normalizar.
 - **Normalización de `process_audio`**: `peak` es lo habitual para efectos de sonido. `loudness` normaliza a un valor objetivo en LUFS: −14 para streaming/video, −16 para música de fondo de juegos, −23 para TV y radio (broadcast).
 
-Los archivos generados son WAV estéreo de 44.1 kHz y 24 bits, y se guardan en la carpeta de salida (`~/AudioStudio`, o `outputs/` en una instalación desde el código fuente; consulta `AUDIO_STUDIO_OUTPUT_DIR`). Junto a cada uno hay un `<name>.json`. Los archivos procesados conservan la información de generación original en `source`.
+- **`generate_speech`**: empieza `text` con una etiqueta de interpretación en inglés, como `[calm, measured narration]`. Usa solo uno de estos: `voice`, `reference_audio` o `voice_caption`. `precision` admite `auto`, `fp32`, `16bit` o `8bit` (solo en Mac). Más detalles en la [guía de síntesis de voz (en inglés)](docs/speech-generation.md#generate-speech).
+
+Los archivos generados son WAV estéreo de 44.1 kHz y 24 bits (los de síntesis de voz son WAV mono de 48 kHz y 24 bits), y se guardan en la carpeta de salida (`~/AudioStudio`, o `outputs/` en una instalación desde el código fuente; consulta `AUDIO_STUDIO_OUTPUT_DIR`). Junto a cada uno hay un `<name>.json`. Los archivos procesados conservan la información de generación original en `source`.
 </details>
 
 ## 🌐 Interfaz web
 
-¿Prefieres hacer clic en lugar de chatear? El mismo servidor incluye una página web local donde puedes generar música de fondo y efectos de sonido, comparar las opciones, editarlas (crear una variación, reemplazar una parte, extenderlas), exportarlas para tu juego o video y explorar en la biblioteca todo lo que has creado.
+¿Prefieres hacer clic en lugar de chatear? El mismo servidor incluye una página web local donde puedes generar música de fondo, efectos de sonido, canciones y voz hablada en japonés, comparar las opciones, editarlas (crear una variación, reemplazar una parte, extenderlas), exportarlas para tu juego o video y explorar en la biblioteca todo lo que has creado.
 
 <p align="center">
 <picture>
@@ -339,9 +373,20 @@ claude mcp add --scope user --transport http audio-studio http://127.0.0.1:8765/
 
 La pestaña **Songs** de la interfaz web y la herramienta MCP `generate_song` generan voz y acompañamiento a partir de una letra con el modelo opcional YuE2, en Macs con Apple Silicon o en Windows x64 con una GPU NVIDIA CUDA. El modo Auto usa los valores de RAM y VRAM para recomendar un perfil. Puedes probar manualmente cualquiera de los perfiles instalados. Consulta los términos del modelo, los tamaños de descarga y los ajustes del modo Auto en la [guía de instalación y uso de canciones (en inglés)](docs/song-generation.md).
 
+### Síntesis de voz en japonés
+
+La pestaña **Speech** convierte texto japonés en voz hablada con el modelo opcional Irodori-TTS. Escribe el texto (los ejemplos te ayudan a empezar) y define la voz: descríbela, selecciona una voz guardada o, tras marcar la casilla de consentimiento, usa un audio de referencia de la carpeta de salida. Si quieres, agrega una descripción del estilo y elige la precisión (Auto, FP32, 16 bits o, en Mac, 8 bits). Luego genera de 1 a 4 versiones; la semilla y el nombre del archivo están en las opciones avanzadas. Puedes guardar un resultado como voz reutilizable, exportarlo o volver a generarlo con replay. La biblioteca incluye un filtro Speech y permite volver a generar la voz con la semilla y la precisión registradas. Si la síntesis de voz aún no está instalada, la pestaña muestra el comando `speech-setup`, listo para copiar. Consulta la [guía de síntesis de voz (en inglés)](docs/speech-generation.md).
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/webui-speech-en-dark.png">
+  <img src="docs/assets/webui-speech-en-light.png" alt="Interfaz web, página Speech: texto en japonés con una etiqueta de interpretación, una descripción de la voz y dos versiones para comparar" width="820">
+</picture>
+</p>
+
 ## 💬 Escucha en el chat
 
-En los clientes compatibles con [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), los resultados de `generate_audio`, `edit_audio`, `process_audio` y `generate_song` aparecen como un reproductor directamente en la conversación. No necesitas abrir los archivos tú mismo. La tarjeta de una canción muestra el progreso hasta que el WAV está listo.
+En los clientes compatibles con [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), los resultados de `generate_audio`, `edit_audio`, `process_audio`, `generate_song` y `generate_speech` aparecen como un reproductor directamente en la conversación. No necesitas abrir los archivos tú mismo. La tarjeta de una canción muestra el progreso hasta que el WAV está listo.
 
 <p align="center">
 <picture>
@@ -380,9 +425,10 @@ En los clientes compatibles con [MCP Apps](https://modelcontextprotocol.io/exten
 | `AUDIO_STUDIO_MLX_CACHE_GB` | `1` | macOS: límite de la caché de búferes de MLX. Sin él, una generación larga puede dejar ~6 GB en caché |
 | `AUDIO_STUDIO_DEVICE` | `cuda` si está disponible | Windows/Linux: dispositivo de PyTorch, p. ej. `cuda`, `cuda:1` o `cpu` |
 | `AUDIO_STUDIO_SA3_DIR` | lo descarga setup (instalación desde el código fuente: `<repo>/vendor/stable-audio-3`) | Usa otro checkout de stable-audio-3 |
-| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`, Windows `%LOCALAPPDATA%\audio-studio-mcp` | Dónde guarda setup el runtime de Stable Audio 3 (~1 MB). Los pesos se quedan en la caché de Hugging Face |
+| `AUDIO_STUDIO_HOME` | macOS `~/Library/Application Support/audio-studio-mcp`, Windows `%LOCALAPPDATA%\audio-studio-mcp` | Dónde guarda setup el runtime de Stable Audio 3 (~1 MB). Los pesos de Stable Audio 3 se quedan en la caché de Hugging Face. Aquí también se almacenan el modelo de síntesis de voz en japonés y las voces guardadas |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`, `sa3-mlx` (Apple Silicon) o `sa3-torch` (PyTorch, NVIDIA) |
 | `AUDIO_STUDIO_FFMPEG` | `ffmpeg` en `PATH` | Ruta a ffmpeg |
+| `AUDIO_STUDIO_SPEECH_PRECISION` | `auto` | Precisión de la síntesis de voz en japonés cuando la llamada no indica ninguna: `auto`, `fp32`, `16bit` u `8bit` (solo en Mac). Auto elige `16bit`, u `8bit` en Macs con menos de 16 GB de memoria |
 | `AUDIO_STUDIO_CHAT_PLAYER` | `auto` | [Reproductor en el chat](#-escucha-en-el-chat): `auto` para los clientes que anuncian compatibilidad con MCP Apps, `off` para usar solo texto en todos, `on` también para los clientes que muestran MCP Apps sin anunciarlo (en ese caso, los clientes sin MCP Apps muestran su herramienta auxiliar en la lista de herramientas) |
 
 Pásalas con `claude mcp add ... -e NAME=value` o en el bloque `env` de la configuración de tu cliente.
@@ -426,6 +472,8 @@ Modelo medium en Windows con una RTX 3060 de 12 GB:
 
 En una Mac, los modelos cargados usan unos 5–7 GB de memoria. En la RTX 3060, el modelo medium alcanzó un pico de unos 5.3 GB de VRAM. Los modelos se liberan tras el tiempo de inactividad o con `unload_models`.
 
+La síntesis de voz en japonés usa unos 2–3.5 GB de memoria en Mac y 5.5–8 GB de VRAM en Windows, según la precisión. Consulta la sección [Memory and time (en inglés)](docs/speech-generation.md#memory-and-time) de la guía de síntesis de voz.
+
 ## 📝 Consejos para escribir prompts
 
 <details>
@@ -444,6 +492,18 @@ En una Mac, los modelos cargados usan unos 5–7 GB de memoria. En la RTX 3060, 
 La guía completa también se envía al cliente como parte de las instrucciones del servidor.
 </details>
 
+<details>
+<summary><b>Síntesis de voz en japonés</b></summary>
+
+1. **Empieza con una etiqueta de interpretación en inglés** entre corchetes, como `[calm, measured narration]`. Sin ella, la voz suele sonar plana.
+2. **Marca fragmentos cortos** con etiquetas de apertura y cierre: `<whisper>`, `<emphasis>`, `<soft>`, `<fast>`, `<slow>`, `<stress>` o `<forceful>`, por ejemplo `<whisper>ここだけの話です。</whisper>`.
+3. **Escribe en japonés las descripciones de la voz y del estilo.**
+4. **Corrige la lectura** con kana o con ruby: `｜漢字《よみ》`. `¥1,980` se lee como `1,980円`. Escribe los contadores, nombres y fracciones difíciles tal como se pronuncian.
+5. **Los textos largos** se dividen en partes por los saltos de línea y la puntuación; cada parte continúa la anterior y al final todas se unen en un solo archivo.
+
+Más detalles en la [guía de síntesis de voz (en inglés)](docs/speech-generation.md#writing-tips).
+</details>
+
 ## ❓ Preguntas frecuentes
 
 <details>
@@ -454,6 +514,8 @@ La guía completa también se envía al cliente como parte de las instrucciones 
 **Linux:** con una GPU NVIDIA usa el mismo backend de PyTorch y debería funcionar, pero no se ha probado. Usa el extra `cuda`: `uvx --python 3.11 --torch-backend cu126 --from "audio-studio-mcp[cuda]" audio-studio-mcp setup`, e inicia sesión en Hugging Face igual que en Windows.
 
 **Las Mac con Intel y las GPU AMD** no son compatibles.
+
+La síntesis de voz en japonés solo funciona en Apple Silicon y en Windows con una GPU NVIDIA.
 </details>
 
 <details>
@@ -469,15 +531,35 @@ Sí. Instala el modelo opcional YuE2 y usa la pestaña Songs o la herramienta `g
 </details>
 
 <details>
+<summary><b>¿La síntesis de voz funciona en inglés u otros idiomas?</b></summary>
+
+La síntesis de voz está pensada para el japonés. Irodori-TTS acepta texto en inglés, pero el resultado es claramente peor. Las etiquetas de interpretación se escriben en inglés; el texto y las descripciones funcionan mejor en japonés.
+</details>
+
+<details>
+<summary><b>¿Qué precisión elijo para la síntesis de voz?</b></summary>
+
+Déjala en Auto salvo que tengas un motivo para cambiarla: Auto usa 16 bits, u 8 bits en Macs con menos de 16 GB. Usa 16 bits para el trabajo final, `fp32` si quieres los pesos originales con precisión completa y 8 bits en Mac para borradores o cuando tengas poca memoria. El replay siempre usa la precisión registrada junto con el archivo. Instala con `speech-setup --precision` cada precisión que vayas a usar.
+</details>
+
+<details>
+<summary><b>¿Puedo clonar una voz a partir de una grabación?</b></summary>
+
+Solo con el consentimiento explícito de la persona a quien pertenece la voz. El audio de referencia y las voces guardadas sirven para tu propia voz, para voces que tienes permiso de usar y para voces que tú mismo diseñaste y generaste. Suplantar a alguien, crear deepfakes o generar voces para engañar incumple las restricciones éticas del modelo. La interfaz web te pide confirmar el consentimiento antes de usar un audio de referencia. Una voz creada a partir de una descripción puede parecerse por casualidad a la de una persona real.
+</details>
+
+<details>
 <summary><b>¿Puedo usar el audio generado con fines comerciales?</b></summary>
 
-El código del proyecto tiene licencia MIT. Antes de usar el audio comercialmente, consulta las condiciones del modelo con el que lo generaste: [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized) o [YuE2 (en inglés)](docs/song-generation.md#install-when-needed).
+El código del proyecto tiene licencia MIT. Antes de usar el audio comercialmente, consulta las condiciones del modelo con el que lo generaste: [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-optimized), [YuE2 (en inglés)](docs/song-generation.md#install-when-needed) o [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md) (MIT, con restricciones éticas).
 </details>
 
 <details>
 <summary><b>¿Funciona en una Mac de 8 GB?</b></summary>
 
 No se ha probado. El modelo medium necesita unos 5–7 GB mientras está cargado, así que se recomiendan 16 GB. Los modelos pequeños `sm-music` / `sm-sfx` son más ligeros.
+
+La síntesis de voz en japonés es todavía más ligera. En Macs con menos de 16 GB, Auto elige el modelo de 8 bits, que ocupa unos 1.9 GB de memoria en su proceso de trabajo. Antes de sintetizar, se liberan los modelos de Stable Audio 3 que estén cargados. Si ese proceso se detiene, cierra otras aplicaciones pesadas.
 </details>
 
 <details>
@@ -494,6 +576,7 @@ Usa WAV u OGG para los loops. El MP3 agrega silencio de relleno al principio y a
 - [x] Instalación con un solo comando con `uvx`
 - [x] Escucha en el chat (reproductor con MCP Apps)
 - [x] Generación local de canciones con voz a partir de letras (YuE2, Metal en macOS y CUDA en Windows)
+- [x] Síntesis de voz local en japonés con voces guardadas (Irodori-TTS, MLX en Apple Silicon y CUDA en Windows)
 - [ ] Compatibilidad con LoRA (el runtime original ya es compatible)
 
 Los issues y los pull requests son bienvenidos.
@@ -526,6 +609,8 @@ src/audio_studio_mcp/
   firstrun.py          `audio-studio-mcp setup`
   weights.py           pesos del modelo: qué está descargado y cómo se descarga
   prompts.py           construcción de prompts y las instrucciones que se envían a los clientes
+  speech_setup.py      `audio-studio-mcp speech-setup`
+  speech/              síntesis de voz en japonés: inferencia de Irodori-TTS y DACVAE incluida en el proyecto, backends MLX y PyTorch, voces guardadas
   post.py              posprocesamiento y exportación
   backends/base.py     interfaz de backend
   backends/sa3_mlx.py  Stable Audio 3 en Apple Silicon (MLX)
@@ -542,11 +627,14 @@ Para agregar una plataforma nueva, crea otro backend en `backends/`.
 - **Runtime de Stable Audio 3:** lo descarga `setup` (o los scripts de instalación, en `vendor/`) en un commit fijo. Es © Stability AI y tiene licencia MIT.
 - **Pesos de Stable Audio 3:** están bajo la [Stability AI Community License](https://huggingface.co/stabilityai/stable-audio-3-optimized). Se descargan desde Hugging Face (macOS: `stable-audio-3-optimized`; Windows: `stable-audio-3-medium` y los modelos pequeños) y no se distribuyen aquí.
 - Los pesos y el entorno de ejecución de YuE2 se instalan cuando los necesitas. Consulta las [condiciones y la guía de instalación (en inglés)](docs/song-generation.md#install-when-needed).
+- **Irodori-TTS:** el código de inferencia de `src/audio_studio_mcp/speech/irodori/` deriva de [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), © 2026 Aratako, licencia MIT. Los pesos de [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small/blob/4d96f8a7c51ae62c70b89ee34b735e521eb074c6/README.md) (MIT, con restricciones éticas) los descarga `speech-setup`; no se distribuyen aquí.
+- **Códec DACVAE:** los módulos de `src/audio_studio_mcp/speech/dacvae/` derivan de [DACVAE](https://github.com/facebookresearch/dacvae), © Meta Platforms, Inc. and affiliates, Apache-2.0 (consulta el `NOTICE` de esa carpeta). Los pesos de [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/tree/47376ee24834d7a05a48ebabfe3cde29b3c5e214), de Aratako (MIT), los descarga `speech-setup`.
+- **Gracias a [speech.cpp](https://github.com/nyosegawa/speech.cpp)** (MIT) por las ideas de diseño: la caché de voces, las referencias normalizadas a −16 LUFS y la continuación párrafo a párrafo. No se usa nada de su código.
 - **Marca:** el nombre KanaWorks_AI, el logotipo y el personaje Kana son © 東京AI映像合同会社 (Tokyo AI Visuals LLC) y **no** están cubiertos por la licencia MIT. Consulta [docs/brand](docs/brand/README.md).
 - **Fuentes:** la interfaz web incluye IBM Plex Sans, © IBM Corp., bajo la SIL Open Font License 1.1 ([`OFL.txt`](src/audio_studio_mcp/static/fonts/OFL.txt)). Las imágenes de Kana en la interfaz web ([`static/brand`](src/audio_studio_mcp/static/brand/README.md)) están cubiertas por la nota sobre la marca de arriba.
-- **Basado en:** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3), [MLX](https://github.com/ml-explore/mlx), [PyTorch](https://pytorch.org) y el [Model Context Protocol](https://modelcontextprotocol.io).
+- **Basado en:** [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3), [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), [MLX](https://github.com/ml-explore/mlx), [PyTorch](https://pytorch.org) y el [Model Context Protocol](https://modelcontextprotocol.io).
 
-Este es un proyecto independiente. No está afiliado a Stability AI, Apple, NVIDIA ni Anthropic, ni cuenta con su respaldo.
+Este es un proyecto independiente. No está afiliado a Stability AI, al autor de Irodori-TTS, a Meta, Apple, NVIDIA ni Anthropic, ni cuenta con su respaldo.
 
 <br>
 

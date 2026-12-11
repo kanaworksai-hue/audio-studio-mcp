@@ -175,7 +175,7 @@ class InferenceRuntime:
         self.codec = codec
         self.defaults = InferenceDefaults.from_train_config(train_cfg)
         self._infer_lock = threading.Lock()
-        self._model_dtype = next(self.model.parameters()).dtype
+        self._model_dtype = self.model.dtype
         self._reference_wavs = ReferenceWavCache()
 
     # ------------------------------------------------------------------------ loading

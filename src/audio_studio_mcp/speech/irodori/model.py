@@ -418,11 +418,11 @@ class TextToLatentRFDiT(nn.Module):
 
     @property
     def device(self) -> torch.device:
-        return next(self.parameters()).device
+        return self.in_proj.weight.device
 
     @property
     def dtype(self) -> torch.dtype:
-        return next(self.parameters()).dtype
+        return self.in_proj.weight.dtype
 
     def condition_token_embedding_keys(self) -> set[str]:
         """Only input word embeddings may grow when control tokens are appended."""
@@ -459,6 +459,8 @@ class TextToLatentRFDiT(nn.Module):
     ) -> torch.Tensor:
         # Encode the present input, then drop its output mask. This avoids
         # all-masked pretrained attention and keeps CFG caches reusable.
+        if not mask.any():
+            return projector.projector.weight.new_zeros(*ids.shape, projector.projector.out_features)
         safe_mask = mask.clone()
         safe_mask[:, 0] |= ~safe_mask.any(1)
         state = projector(backbone, ids, safe_mask)
@@ -514,6 +516,9 @@ class TextToLatentRFDiT(nn.Module):
         ref, speaker_mask = patch_sequence_with_mask(
             batch["ref_latent"], batch["ref_mask"], self.cfg.speaker_patch_size
         )
+        if not speaker_mask.any():
+            return (text.new_zeros(text.shape[0], ref.shape[1] + 1, self.cfg.speaker_dim),
+                    F.pad(speaker_mask, (1, 0), value=False))
         speaker = self.speaker_norm(self.speaker_encoder(ref, speaker_mask))
         return _prepend_masked_mean_token(speaker, speaker_mask)
 
@@ -533,7 +538,10 @@ class TextToLatentRFDiT(nn.Module):
         positions = (
             torch.arange(patched.shape[1], device=latent.device) * self.cfg.prefix_patch_size
         )[None].repeat(latent.shape[0], 1)
-        state = self.prefix_norm(self.prefix_encoder(patched, patch_mask))
+        if not patch_mask.any():
+            state = latent.new_zeros(*patch_mask.shape, self.cfg.prefix_dim)
+        else:
+            state = self.prefix_norm(self.prefix_encoder(patched, patch_mask))
         return state, patch_mask, positions, target_start
 
     def encode_conditions(

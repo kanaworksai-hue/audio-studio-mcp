@@ -18,7 +18,7 @@ from conftest import sine
 pytestmark = pytest.mark.anyio
 
 UI_TOOLS = {"generate_audio", "edit_audio", "process_audio", "generate_song"}
-CORE_TOOLS = sorted(UI_TOOLS | {"unload_models", "song_status", "cancel_song"})
+CORE_TOOLS = sorted(UI_TOOLS | {"unload_models", "song_status", "cancel_song", "generate_speech", "voices"})
 
 
 class AppsClient(ClientExtension):

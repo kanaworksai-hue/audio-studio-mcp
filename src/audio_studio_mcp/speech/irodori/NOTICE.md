@@ -2,7 +2,7 @@
 
 ## Irodori-TTS
 
-The modules in this directory, except `loudness.py`, are derived from
+The modules in this directory, except the loudness and K-weighting helpers, are derived from
 [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) at commit
 `671c62b078acc6477662488d12da8e5814029e45` (2026-12-10), Copyright (c) 2026
 Aratako, MIT License (see `LICENSE` in this directory).
@@ -15,7 +15,9 @@ marked in the module docstrings and comments ("Audio Studio MCP: ...").
 Python 3.10 compatibility: the PEP 695 type parameter in `config.py` is
 written with a `TypeVar`.
 
-## loudness.py
+The sibling MLX backend, condition encoders and DiT sampler implement the same RF inference path.
+
+## loudness.py and k_weighting.py
 
 `loudness.py` reimplements, with torch / torchaudio / numpy only, the loudness
 normalization that Irodori-TTS performs through descript-audiotools. It follows:

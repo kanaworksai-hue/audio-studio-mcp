@@ -19,44 +19,13 @@ import torch
 import torch.nn.functional as F
 import torchaudio
 
+from .k_weighting import k_weighting
+
 # audiotools.core.effects.EffectMixin.GAIN_FACTOR
 _GAIN_FACTOR = np.log(10) / 20
 # audiotools.core.loudness.LoudnessMixin.MIN_LOUDNESS
 _MIN_LOUDNESS = -70.0
 _BLOCK_SIZE = 0.400
-
-
-def _biquad(G: float, Q: float, fc: float, rate: int, filter_type: str):
-    """pyloudnorm.iirfilter.IIRfilter.generate_coefficients for the two K-weighting
-    stages: ``(b, a)`` normalized by ``a0``, float64."""
-    A = 10 ** (G / 40.0)
-    w0 = 2.0 * np.pi * (fc / rate)
-    alpha = np.sin(w0) / (2.0 * Q)
-    if filter_type == "high_shelf":
-        b0 = A * ((A + 1) + (A - 1) * np.cos(w0) + 2 * np.sqrt(A) * alpha)
-        b1 = -2 * A * ((A - 1) + (A + 1) * np.cos(w0))
-        b2 = A * ((A + 1) + (A - 1) * np.cos(w0) - 2 * np.sqrt(A) * alpha)
-        a0 = (A + 1) - (A - 1) * np.cos(w0) + 2 * np.sqrt(A) * alpha
-        a1 = 2 * ((A - 1) - (A + 1) * np.cos(w0))
-        a2 = (A + 1) - (A - 1) * np.cos(w0) - 2 * np.sqrt(A) * alpha
-    elif filter_type == "high_pass":
-        b0 = (1 + np.cos(w0)) / 2
-        b1 = -(1 + np.cos(w0))
-        b2 = (1 + np.cos(w0)) / 2
-        a0 = 1 + alpha
-        a1 = -2 * np.cos(w0)
-        a2 = 1 - alpha
-    else:  # pragma: no cover - only the two K-weighting stages are used
-        raise ValueError(filter_type)
-    return np.array([b0, b1, b2]) / a0, np.array([a0, a1, a2]) / a0
-
-
-def _k_weighting(rate: int):
-    """The K-weighting stages of pyloudnorm's Meter, in order: high shelf, high pass."""
-    return [
-        _biquad(4.0, 1 / np.sqrt(2), 1500.0, rate, "high_shelf"),
-        _biquad(0.0, 0.5, 38.0, rate, "high_pass"),
-    ]
 
 
 def _unfold(input: torch.Tensor, kernel_size: int, stride: int) -> torch.Tensor:
@@ -80,7 +49,7 @@ def integrated_loudness(data: torch.Tensor, rate: int) -> torch.Tensor:
     """
     input_data = data.float()
     nb, nt, nch = input_data.shape
-    for b, a in _k_weighting(rate):
+    for b, a in k_weighting(rate):
         a_coeffs = torch.from_numpy(a).float().to(input_data.device)
         b_coeffs = torch.from_numpy(b).float().to(input_data.device)
         filtered = torchaudio.functional.lfilter(

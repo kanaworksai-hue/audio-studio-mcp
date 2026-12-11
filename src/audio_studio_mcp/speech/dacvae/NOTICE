@@ -15,3 +15,5 @@ Changes made for Audio Studio MCP:
 - DACVAE.load reads a weights.pth file with torch.load(weights_only=True)
   instead of audiotools' BaseModel.load.
 - Imports are relative to this package.
+- The sibling mlx_codec.py ports the reference encoder and mono decoder to MLX,
+  with bounded temporal tiles and overlapped codec chunks.

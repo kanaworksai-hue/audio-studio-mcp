@@ -72,6 +72,9 @@ function applyI18n() {
   renderJobs();
   renderLibrary();
   renderKinds();
+  renderSpeechExamples();
+  renderSpeechSetup();
+  renderSpeechRefs();
   Editor.applyI18n();
 }
 
@@ -209,6 +212,7 @@ function showPage(name, push = true) {
   const hash = name === "edit" && Editor.file ? `#edit/${encodeURIComponent(Editor.file)}` : `#${name}`;
   if (push && location.hash !== hash) history.replaceState(null, "", hash);
   if (name === "library") loadLibrary(true);
+  if (name === "speech" && speechSource() === "reference") loadSpeechRefs();
   if (name === "edit") Editor.shown();
   else Editor.hidden();
 }
@@ -228,7 +232,7 @@ function route() {
     try { file = decodeURIComponent(h.slice(6)); } catch { file = null; }  // malformed link
   }
   if (file) openEditor(file);
-  else showPage(["#library", "#edit", "#songs"].includes(h) ? h.slice(1) : "generate", false);
+  else showPage(["#library", "#edit", "#songs", "#speech"].includes(h) ? h.slice(1) : "generate", false);
 }
 function initTabs() {
   document.querySelectorAll(".tabs [role=tab]").forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page)));
@@ -248,17 +252,18 @@ function initTabs() {
 function renderStatus() {
   const box = $("#model-state"), text = $("#model-text"), s = state.status;
   if (!s) { box.dataset.state = "error"; text.textContent = t("status.offline"); $("#unload").disabled = true; return; }
-  const busy = s.jobs.running > 0;
-  box.dataset.state = busy ? "busy" : s.loaded ? "loaded" : "idle";
-  text.textContent = busy ? t("status.working") : s.loaded ? t("status.loaded") : t("status.notLoaded");
+  const busy = s.jobs.running > 0, loaded = s.loaded || Boolean(s.speech && s.speech.loaded);
+  box.dataset.state = busy ? "busy" : loaded ? "loaded" : "idle";
+  text.textContent = busy ? t("status.working") : loaded ? t("status.loaded") : t("status.notLoaded");
   box.title = `${s.backend} — ${s.model}`;
   $("#version").textContent = `v${s.version}`;
-  $("#unload").hidden = !s.loaded;
+  $("#unload").hidden = !loaded;
   $("#unload").disabled = busy;
   $("#queue-info").textContent = (s.jobs.running || s.jobs.queued) ? t("jobs.queueInfo", s.jobs) : "";
   $("#lib-folder").textContent = t("lib.folder", { dir: s.output_dir });
   updateDurationUI();
   renderSongSetup();
+  renderSpeechSetup();
 }
 async function refreshStatus() {
   try { state.status = await api("/api/status"); state.loaded = state.status.loaded; }
@@ -378,6 +383,170 @@ function initSongForm() {
     }
     queueSong(args);
   });
+}
+
+
+// ── speech page ──────────────────────────────────────────────────────────────
+// Japanese text, an English delivery tag first; captions are Japanese.
+const SPEECH_EXAMPLES = [
+  { key: "narration", text: "[calm, measured narration] 遠い昔、山あいの小さな村に、ひとりの職人が住んでいました。", caption: "落ち着いた低めの女性の声" },
+  { key: "announce", text: "[cheerful, energetic announcer] お待たせしました！まもなく開演です。", caption: "明るく張りのある若い男性の声" },
+  { key: "whisper", text: "[tense, quiet] <whisper>ここだけの話です。</whisper>誰にも言わないでくださいね。", caption: "やわらかい若い女性の声" },
+  { key: "game", text: "[determined, heroic] ここで負けるわけにはいかない。行くぞ！", caption: "力強い青年の声", style: "叫ぶように、力強く" },
+];
+const SPEECH_TOOLS = ["generate_speech", "voices"];
+const speechForm = () => $("#speech-form");
+const speechField = (name) => speechForm().elements.namedItem(name);
+let speechRefs = [];  // output-folder files offered as reference audio
+function speechSource() { return speechField("source").value; }
+function precisionLabel(tier) { return t(`speech.prec.${tier}`); }
+function renderSpeechSetup() {
+  const sp = state.status?.speech;
+  if (!sp) return;
+  const installed = new Set(sp.installed);
+  $("#speech-unsupported").hidden = sp.supported;
+  $("#speech-env-error").textContent = sp.env_error || "";
+  $("#speech-env-error").hidden = !sp.env_error;
+  const sel = $("#speech-precision"), cur = sel.value;
+  const opt = (value, label) => el("option", { value, text: label });
+  const mark = (tier) => installed.has(tier) ? "" : t("speech.notInstalled");
+  const options = [["", t(sp.env ? "speech.prec.server" : "speech.prec.auto", { tier: precisionLabel(sp.default || "16bit") }) + (sp.default ? mark(sp.default) : "")],
+    ...sp.tiers.map((tier) => [tier, precisionLabel(tier) + mark(tier)])];
+  // rebuilt only on a change: a rebuild closes an open dropdown (status refreshes every 5 s)
+  if (sel.dataset.sig !== JSON.stringify(options)) {
+    sel.dataset.sig = JSON.stringify(options);
+    replaceKeepFocus(sel, ...options.map(([v, label]) => opt(v, label)));
+    sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+  }
+  const want = sel.value || sp.default;
+  const ready = sp.supported && installed.has(want);
+  $("#speech-setup").hidden = !sp.supported || ready;
+  $("#speech-setup-command").textContent = sp.setup_command + (want && want !== sp.auto ? ` --precision ${want}` : "");
+  $("#speech-submit").disabled = !ready;
+  // saved voices
+  const voice = $("#speech-voice"), chosen = voice.value, vsig = JSON.stringify([state.lang, sp.voices]);
+  if (voice.dataset.sig !== vsig) {
+    voice.dataset.sig = vsig;
+    replaceKeepFocus(voice, ...(sp.voices.length ? sp.voices.map((n) => opt(n, n))
+      : [el("option", { value: "", text: t("speech.noVoices"), disabled: true, selected: true })]));
+    if (sp.voices.includes(chosen)) voice.value = chosen;
+  }
+  $("#speech-voice-delete").disabled = !sp.voices.length;
+  $("#speech-saved-hint").textContent = t("speech.savedHint");
+}
+function renderSpeechRefs() {
+  const sel = $("#speech-ref"), cur = sel.value;
+  const items = speechRefs.map((it) => {
+    const m = it.meta || {};
+    const name = m.title || (m.kind === "speech" && m.text ? m.text.replace(/^\[[^\]]*\]\s*/, "").slice(0, 40) : "") || it.file;
+    return el("option", { value: it.path, text: `${name} · ${fmtLen(it.seconds)}`, title: it.file });
+  });
+  replaceKeepFocus(sel, ...(items.length ? items : [el("option", { value: "", text: t("speech.noRefs"), disabled: true, selected: true })]));
+  if (speechRefs.some((it) => it.path === cur)) sel.value = cur;
+}
+async function loadSpeechRefs() {
+  try { speechRefs = (await api("/api/library?limit=200")).items.filter((it) => (it.seconds ?? 1) <= 120); }
+  catch { speechRefs = []; }
+  renderSpeechRefs();
+}
+function updateSpeechSource() {
+  const src = speechSource();
+  $("#speech-caption-field").hidden = src !== "caption";
+  $("#speech-saved-field").hidden = src !== "saved";
+  $("#speech-ref-field").hidden = src !== "reference";
+  if (src === "reference") loadSpeechRefs();
+}
+function renderSpeechExamples() {
+  $("#speech-examples").replaceChildren(el("span", { class: "chips-label muted small", text: t("gen.tryExample") }),
+    ...SPEECH_EXAMPLES.map((ex) => el("button", { type: "button", class: "chip", text: t(`speech.ex.${ex.key}`), title: ex.text,
+      onclick: () => {
+        speechField("text").value = ex.text;
+        if (speechSource() === "caption") speechField("voice_caption").value = ex.caption;
+        speechField("style_caption").value = ex.style || "";
+        clearErrors(speechForm(), $("#speech-error"));
+        speechField("text").focus();
+      } })));
+  const n = parseInt(speechField("variations").value, 10) || 1;
+  $("#speech-submit").textContent = n > 1 ? t("speech.submitN", { n }) : t("speech.submit");
+}
+function queueSpeech(args) {
+  const box = $("#speech-error");
+  clearErrors(speechForm(), box);
+  return queueJob("generate_speech", args, {
+    onError: (e) => showFormError(e.message, e.body && e.body.fields, speechForm(), box, $("#speech-advanced")),
+  });
+}
+function speechFail(msg, name) {
+  const box = $("#speech-error");
+  showFormError(msg, null, speechForm(), box, null);
+  const n = name && speechField(name);
+  if (n && n.setAttribute) { n.setAttribute("aria-invalid", "true"); n.focus(); }
+}
+function readSpeechForm() {
+  const f = speechForm(), args = { text: speechField("text").value.trim(), variations: parseInt(speechField("variations").value, 10) || 1 };
+  const src = speechSource();
+  if (src === "caption") { const c = speechField("voice_caption").value.trim(); if (c) args.voice_caption = c; }
+  if (src === "saved" && speechField("voice").value) args.voice = speechField("voice").value;
+  if (src === "reference" && speechField("reference_audio").value) args.reference_audio = [speechField("reference_audio").value];
+  const style = speechField("style_caption").value.trim();
+  if (style) args.style_caption = style;
+  if (speechField("precision").value) args.precision = speechField("precision").value;
+  const seed = speechField("seed").value.trim();
+  if (seed !== "") args.seed = Number(seed);
+  const title = speechField("title").value.trim();
+  if (title) args.title = title;
+  return { args, src, f };
+}
+async function saveVoice(path) {
+  const name = (window.prompt(t("speech.voiceNamePrompt"), baseName(path).replace(/\.[^.]+$/, "").slice(0, 60)) || "").trim();
+  if (!name) return;
+  const job = await queueJob("voices", { action: "save", name, reference_audio: [path] });
+  if (job) { showPage("speech"); toast(t("speech.savingVoice", { name })); }
+}
+async function deleteVoice() {
+  const name = $("#speech-voice").value;
+  if (!name || !window.confirm(t("speech.confirmDelete", { name }))) return;
+  try { await api("/api/voices/delete", { json: { name } }); toast(t("speech.voiceDeleted", { name })); }
+  catch (e) { toast(e.message); }
+  refreshStatus();
+}
+function useAsReference(path) {
+  showPage("speech");
+  speechField("source").value = "reference";
+  updateSpeechSource();
+  loadSpeechRefs().then(() => {
+    if (!speechRefs.some((it) => it.path === path)) {  // older than the newest 200 files
+      speechRefs.unshift({ path, file: baseName(path), meta: null, seconds: null });
+      renderSpeechRefs();
+    }
+    $("#speech-ref").value = path;
+  });
+  $("#speech-consent").focus();
+}
+function initSpeechForm() {
+  const f = speechForm();
+  f.addEventListener("change", (e) => {
+    if (e.target.name === "source") updateSpeechSource();
+    if (e.target.name === "variations") renderSpeechExamples();
+    if (e.target.name === "precision") renderSpeechSetup();
+  });
+  f.addEventListener("input", (e) => { if (e.target.removeAttribute) e.target.removeAttribute("aria-invalid"); });
+  f.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$("#speech-submit").disabled) f.requestSubmit(); }
+  });
+  $("#speech-copy-setup").addEventListener("click", () => copyText($("#speech-setup-command").textContent));
+  $("#speech-voice-delete").addEventListener("click", deleteVoice);
+  f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const { args, src } = readSpeechForm();
+    clearErrors(f, $("#speech-error"));
+    if (!args.text) return speechFail(t("speech.err.text"), "text");
+    if (src === "saved" && !args.voice) return speechFail(t("speech.err.noVoice"), "voice");
+    if (src === "reference" && !args.reference_audio) return speechFail(t("speech.err.noRef"), "reference_audio");
+    if (src === "reference" && !$("#speech-consent").checked) return speechFail(t("speech.err.consent"), "consent");
+    queueSpeech(args);
+  });
+  updateSpeechSource();
 }
 
 // Sent as typed; the server validates (a seed of 1.5 is an error, not 1).
@@ -518,7 +687,7 @@ function jobStateText(job) {
   if (job.status === "queued") return t("jobs.queued", { n: job.position ?? 1 });
   if (job.status === "running") {
     if (job.tool === "generate_song") return t(`song.phase.${job.phase || "checking"}`) + ` · ${fmtTime(job.elapsed)}`;
-    if (job.tool !== "process_audio" && !state.loaded) return t("jobs.loading", { t: fmtTime(job.elapsed) });
+    if (job.tool !== "process_audio" && !SPEECH_TOOLS.includes(job.tool) && !state.loaded) return t("jobs.loading", { t: fmtTime(job.elapsed) });
     const est = estimate(job);
     return est ? t("jobs.runningEst", { t: fmtTime(job.elapsed), e: fmtTime(est) }) : t("jobs.running", { t: fmtTime(job.elapsed) });
   }
@@ -543,11 +712,20 @@ function jobTitle(job) {
     if (a.mode === "continue") return t("edit.jobContinue", { len: a.duration_seconds ? `${a.duration_seconds} s` : "—" });
     return t(`mode.${a.mode}`);
   }
+  if (job.tool === "voices") return t("speech.voiceJob", { name: a.name || "" });
+  if (job.tool === "generate_speech") {
+    if (a.replay_from) return t("speech.replayOf", { file: baseName(a.replay_from) });
+    return (a.title && a.title.trim()) || a.text || "—";
+  }
   return (a.title && a.title.trim()) || (job.tool === "generate_song" ? a.style : promptLabel(a)) || "—";
 }
 // Under a titled result: the prompt it was made from.
 function jobSubtitle(job) {
   const a = job.arguments || {};
+  if (job.tool === "generate_speech" && !a.replay_from) {
+    const voice = a.voice || a.voice_caption || (a.reference_audio ? t("speech.src.reference") : "");
+    return [a.title && a.title.trim() ? a.text : "", voice, a.style_caption, a.precision].filter(Boolean).join(" · ");
+  }
   return job.tool === "generate_audio" && a.title && a.title.trim() ? promptLabel(a) : "";
 }
 // Full detail for the title tooltip: the prompt, the input, the processing steps.
@@ -558,6 +736,7 @@ function jobDetail(job) {
 function jobBadge(job) {
   if (job.tool === "process_audio") return t("kind.process");
   if (job.tool === "generate_song") return t("type.song");
+  if (SPEECH_TOOLS.includes(job.tool)) return t("type.speech");
   return t(`type.${(job.arguments || {}).audio_type || "music"}`);
 }
 const LETTERS = "ABCD";
@@ -565,6 +744,25 @@ function candidateCard(c, i, job) {
   const file = baseName(c.path), mini = new MiniWave(file, c.seconds ?? job.result.seconds, Math.round(job.finished || 0));
   const many = job.result.candidates.length > 1 || job.tool === "edit_audio";
   const exported = job.tool === "process_audio";
+  if (job.tool === "generate_speech") {
+    return el("div", { class: "cand", dataset: { index: i } },
+      el("div", { class: "cand-head", title: c.seed != null ? t("cand.seed", { seed: c.seed }) : null },
+        el("strong", { text: job.result.candidates.length > 1 ? t("cand.label", { n: LETTERS[i] || i + 1 }) : t("cand.single") }),
+        many ? el("kbd", { text: String(i + 1) }) : null),
+      mini.node,
+      el("div", { class: "cand-actions" },
+        el("button", { class: "btn btn-sm", type: "button", text: t("act.export"), onclick: () => openEditor(file, { task: "export" }) }),
+        el("button", { class: "btn btn-sm btn-quiet", type: "button", text: t("act.saveVoice"), onclick: () => saveVoice(c.path) }),
+        moreMenu([
+          [t("act.downloadWav"), () => download(file)],
+          [t("act.regen"), () => queueSpeech({ replay_from: c.path }).then((j) => { if (j) toast(t("toast.regenQueued")); })],
+          [t("act.copyPath"), () => copyText(c.path)],
+          c.seed != null ? [t("act.useSeed", { seed: c.seed }), () => {
+            speechField("seed").value = c.seed; $("#speech-advanced").open = true; showPage("speech");
+            toast(t("toast.seedSet", { seed: c.seed }));
+          }] : null,
+        ])));
+  }
   return el("div", { class: "cand", dataset: { index: i } },
     el("div", { class: "cand-head", title: c.seed != null ? t("cand.seed", { seed: c.seed }) : null },
       el("strong", { text: job.result.candidates.length > 1 ? t("cand.label", { n: LETTERS[i] || i + 1 }) : t("cand.single") }),
@@ -620,7 +818,9 @@ function jobCard(job) {
     updateSongSelection(card, job);
   }
   if (job.status === "error") card.append(el("p", { class: "job-error", text: job.error || "" }));
-  if (job.status === "done") {
+  if (job.status === "done" && job.tool === "voices") {
+    card.append(el("p", { class: "muted small", text: t("speech.voiceSaved", { name: job.result?.name || job.arguments.name }) }));
+  } else if (job.status === "done") {
     const cands = resultCandidates(job);
     const orig = job.tool === "edit_audio" && job.arguments.input_audio ? originalCard(job) : null;
     if (job.result && job.result.candidates) {
@@ -635,6 +835,13 @@ function jobCard(job) {
       foot.append(el("div", { class: "foot-actions" },
         el("button", { class: "btn btn-sm", type: "button", text: t("act.moreLike"), onclick: () => moreLikeThis(job) }),
         el("button", { class: "btn btn-sm btn-quiet", type: "button", text: t("act.reuse"), onclick: () => reuseSettings(job) })));
+    }
+    if (job.tool === "generate_speech" && !job.arguments.replay_from) {
+      foot.append(el("button", { class: "btn btn-sm", type: "button", text: t("speech.more"), onclick: () => {
+        const args = { ...job.arguments };
+        delete args.seed; delete args.title;
+        queueSpeech(args).then((j) => { if (j) toast(t("toast.moreQueued")); });
+      } }));
     }
     if (job.tool === "generate_song" && job.result?.replay_from) {
       foot.append(el("button", { class: "btn btn-sm", type: "button", text: t("act.regen"),
@@ -731,6 +938,9 @@ function renderJobs() {
   const list = [...state.jobs.values()].sort((x, y) => y.created - x.created);
   const gen = list.filter((j) => j.tool === "generate_audio");
   const songs = list.filter((j) => j.tool === "generate_song");
+  const speech = list.filter((j) => SPEECH_TOOLS.includes(j.tool));
+  renderJobList($("#speech-jobs"), speech);
+  $("#speech-empty").hidden = speech.length > 0;
   renderJobList($("#song-jobs"), songs);
   $("#song-empty").hidden = songs.length > 0;
   renderJobList($("#jobs"), gen);
@@ -777,7 +987,11 @@ async function pollJobs() {
         }
         renderJobs();
       } catch { /* server restarting: keep trying */ }
-      if (finished) { refreshStatus(); if (!$("#page-library").hidden) loadLibrary(true); }
+      if (finished) {
+        refreshStatus();
+        if (!$("#page-library").hidden) loadLibrary(true);
+        if (speechSource() === "reference") loadSpeechRefs();  // new results can be references
+      }
       await new Promise((r) => setTimeout(r, 800));
     }
   } finally {
@@ -804,7 +1018,10 @@ function metaRows(item) {
   const rows = [
     [t("meta.kind"), kindLabel(m)],
     [t("meta.type"), m.audio_type && t(`type.${m.audio_type}`)],
-    [t("meta.prompt"), m.prompt], [t("meta.sound"), sf], [t("meta.promptUsed"), m.prompt_used],
+    [t("meta.prompt"), m.prompt], [t("meta.sound"), sf],
+    [t("meta.text"), m.text], [t("meta.voice"), m.voice], [t("meta.voiceCaption"), m.voice_caption],
+    [t("meta.reference"), Array.isArray(m.reference_audio) ? m.reference_audio.map(baseName).join(", ") : null],
+    [t("meta.styleCaption"), m.style_caption], [t("meta.precision"), m.precision && precisionLabel(m.precision)], [t("meta.promptUsed"), m.prompt_used],
     [t("meta.idea"), m.original_idea],
     [t("meta.seconds"), fmtLen(typeof m.seconds === "number" ? m.seconds : item.seconds)],
     [t("meta.bpm"), m.bpm], [t("meta.seed"), m.seed], [t("meta.cfg"), m.cfg], [t("meta.steps"), m.steps],
@@ -831,6 +1048,11 @@ function regenerate(item) {
     queueSong({ replay_from: item.path });
     return;
   }
+  if (m.kind === "speech") {
+    showPage("speech");
+    queueSpeech({ replay_from: item.path }).then((job) => { if (job) toast(t("toast.regenQueued")); });
+    return;
+  }
   fillForm(m);
   showPage("generate");
   const args = readForm();
@@ -843,9 +1065,9 @@ function libraryItem(item) {
   const m = item.meta || {};
   // what the sound is (title or prompt), not its long generated file name
   const prompt = promptLabel({ prompt: m.prompt, ...prefixSound(m.sound_fields) }) || (m.source && m.source.prompt) || "";
-  const title = m.title || prompt || item.file;
+  const title = m.title || prompt || (m.kind === "speech" ? m.text : "") || item.file;
   // The form has no "raw" type, so only these can be regenerated faithfully.
-  const canRegen = m.kind === "song" || m.kind === "generate" && m.seed != null && TYPES.includes(m.audio_type);
+  const canRegen = m.kind === "song" || m.kind === "speech" && m.seed != null || m.kind === "generate" && m.seed != null && TYPES.includes(m.audio_type);
   const details = el("dl", { class: "item-details", hidden: true },
     metaRows(item).flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: String(v) })]));
   const toggle = el("button", { class: "btn btn-sm btn-quiet", type: "button", "aria-expanded": "false", text: t("act.details") });
@@ -855,7 +1077,7 @@ function libraryItem(item) {
     toggle.textContent = details.hidden ? t("act.details") : t("act.hideDetails");
   });
   const kind = String(m.kind || "");
-  const badges = [m.audio_type ? t(`type.${m.audio_type}`) : null,
+  const badges = [m.audio_type ? t(`type.${m.audio_type}`) : m.kind === "speech" ? t("type.speech") : null,
     kind.startsWith("edit") ? t(`mode.${kind.split(":")[1]}`) : kind === "process" ? t("kind.process") : null,
     kind === "process" || !m.kind ? item.format.toUpperCase() : null].filter(Boolean);
   const mini = new MiniWave(item.file, item.seconds, Math.round(item.mtime));
@@ -869,14 +1091,18 @@ function libraryItem(item) {
     el("div", { class: "item-side" },
       mini.node,
       el("div", { class: "item-actions" },
-        el("button", { class: "btn btn-sm", type: "button", text: t("act.edit"), onclick: () => openEditor(item.file, { task: "ai" }) }),
-        kind === "process"
+        kind === "speech" ? null : el("button", { class: "btn btn-sm", type: "button", text: t("act.edit"), onclick: () => openEditor(item.file, { task: "ai" }) }),
+        kind === "speech"
+          ? el("button", { class: "btn btn-sm", type: "button", text: t("act.export"), onclick: () => openEditor(item.file, { task: "export" }) })
+          : kind === "process"
           ? el("a", { class: "btn btn-sm btn-quiet", href: audioUrl(item.file, true), download: item.file, text: t("act.download") })
           : el("button", { class: "btn btn-sm btn-quiet", type: "button", text: t("act.export"), onclick: () => openEditor(item.file, { task: "export" }) }),
         toggle,
         moreMenu([
           kind === "process" ? null : [t("act.download"), () => download(item.file)],
           canRegen ? [t("act.regen"), () => regenerate(item)] : null,
+          kind === "speech" ? [t("act.saveVoice"), () => saveVoice(item.path)] : null,
+          kind === "speech" ? [t("act.useReference"), () => useAsReference(item.path)] : null,
           [t("act.copyPath"), () => copyText(item.path)],
         ]))),
     details);
@@ -913,7 +1139,7 @@ async function loadLibrary(reset) {
   renderLibrary();
 }
 // Type filter chips above the library list.
-const LIB_KINDS = ["", "music", "instrument", "sfx", "song", "edit", "process"];
+const LIB_KINDS = ["", "music", "instrument", "sfx", "song", "speech", "edit", "process"];
 function renderKinds() {
   replaceKeepFocus($("#lib-kinds"), ...LIB_KINDS.map((k) => el("button", { type: "button", class: "chip",
     "aria-pressed": String(state.lib.kind === k), text: t(`lib.kind.${k || "all"}`),
@@ -974,6 +1200,7 @@ Player.init();
 initSettings();
 initForm();
 initSongForm();
+initSpeechForm();
 initLibrary();
 Editor.init();
 applyI18n();

@@ -1,0 +1,34 @@
+{
+ "voice_caption": {
+  "seed": 1234,
+  "text": "[calm, measured narration]その夜、町には静かに雪が降りはじめた。",
+  "voice_caption": "温かみのある響きと、滑らかで澄んだ低めの音域を持つ大人の男性の声。"
+ },
+ "clone_ref": {
+  "seed": 2024,
+  "text": "おはようございます。今日も一日、よろしくお願いします。",
+  "ref_wav": "samples/clone_ref1.wav"
+ },
+ "style_caption": {
+  "seed": 77,
+  "text": "今日は本当にありがとうございました。また会えるのを楽しみにしています。",
+  "voice_caption": "明るく澄んだ響きを持つ、高めの若い女性の声。",
+  "style_caption": "明るく親しみやすい、快活な話し方。弾むようなリズムで抑揚を豊かに使い、最後は丁寧に結ぶ。"
+ },
+ "tags": {
+  "seed": 5,
+  "text": "<whisper>ここだけの話なんだけど、</whisper>[playful, teasing]実はもう知ってたんだ。[soft breathy chuckle]これは<emphasis>絶対に</emphasis>誰にも言わないでね。"
+ },
+ "continuation": {
+  "seed": 31,
+  "continuation_wav": "samples/continuation_prefix.wav",
+  "original_text": "[relaxed, conversational]この前、久しぶりに実家に帰ったんですよ。[audible inhalation]そしたら、部屋が昔のまま残っていて。",
+  "text": "[amused]机の引き出しを開けたら、小学生のときの日記が出てきたんです。[soft breathy chuckle]<emphasis>全然</emphasis>読めない字で。"
+ },
+ "combined": {
+  "seed": 9,
+  "text": "<whisper>[low, tense]……静かに。[pause]誰か来るわ……</whisper>",
+  "ref_wav": "samples/clone_ref1.wav",
+  "style_caption": "緊張感のある抑えた話し方。声をひそめて、ゆっくりと話す。"
+ }
+}

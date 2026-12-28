@@ -427,3 +427,50 @@ def test_review_regressions(browser, loop, fake):
         ["original", "Before edit", "0"], ["cand", "Result", ""]]
     assert frame.locator("#more").is_visible()
     page.close()
+
+
+from test_speech import synth  # noqa: E402,F401  (fake speech engine fixture)
+
+
+@pytest.mark.parametrize("locale", ["en-US", "ja-JP"])
+def test_speech_result_plays_and_makes_more_takes(browser, loop, fake, synth, shots, locale):
+    args = {"text": "[calm] こんにちは。今日もよろしくお願いします。", "voice_caption": "落ち着いた声",
+            "seed": 5, "variations": 2, "precision": "16bit"}
+    result = call_tool(loop, "generate_speech", args)
+    page, frame = open_player(browser, loop, tool="generate_speech", args=args, result=result, locale=locale)
+    wait_ready(page, 2)
+    p = player(page)
+    title = p.evaluate("document.getElementById('title').textContent")
+    assert title == {"en-US": "Speech", "ja-JP": "音声"}[locale]
+    assert p.evaluate("document.getElementById('sub').textContent") == args["text"]
+    facts = p.evaluate("document.getElementById('facts').textContent")
+    assert "落ち着いた声" in facts and "16bit" in facts
+    assert not p.evaluate(KEYS_JS) and not p.evaluate(CONTRAST_JS)
+    page.screenshot(path=str(shots / f"player-speech-{locale}.png"))
+    more = {"en-US": "2 more versions", "ja-JP": "あと 2 バージョン"}[locale]
+    button = frame.locator("#more")
+    playwright.expect(button).to_be_visible()
+    button.click()
+    p.wait_for_function("() => UI.candidates.length === 4", timeout=30000)
+    call = page.evaluate("log.calls.filter((c) => c.name === 'generate_speech').pop().arguments")
+    assert call == {**args, "seed": 7, "variations": 2}, (call, more)
+    assert not page.errors, page.errors
+    page.close()
+
+
+def test_speech_replay_result_is_recognized_without_tool_name(browser, loop, fake, synth):
+    first = body(call_tool(loop, "generate_speech", {"text": "はい。", "seed": 3}))
+    replay = call_tool(loop, "generate_speech", {"replay_from": first["candidates"][0]["path"]})
+    page, frame = open_player(browser, loop, tool=None, args=None, result=replay)
+    wait_ready(page, 1)
+    p = player(page)
+    assert p.evaluate("UI.toolName()") == "generate_speech"
+    assert p.evaluate("document.getElementById('sub').textContent") == "はい。"  # from the sidecar
+    page.close()
+    # hosts that send the arguments but no tool name: a speech replay is not a song
+    page, frame = open_player(browser, loop, tool=None, args={"replay_from": first["candidates"][0]["path"]},
+                              result=replay)
+    wait_ready(page, 1)
+    assert player(page).evaluate("UI.toolName()") == "generate_speech"
+    assert player(page).evaluate("document.getElementById('more').hidden") is True  # a replay repeats one seed
+    page.close()

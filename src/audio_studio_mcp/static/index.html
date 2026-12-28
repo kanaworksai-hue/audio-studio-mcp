@@ -24,6 +24,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-generate" aria-controls="page-generate" aria-selected="true" data-page="generate" data-i18n="nav.generate">Generate</button>
     <button role="tab" id="tab-songs" aria-controls="page-songs" aria-selected="false" data-page="songs" data-i18n="nav.songs">Songs</button>
+    <button role="tab" id="tab-speech" aria-controls="page-speech" aria-selected="false" data-page="speech" data-i18n="nav.speech">Speech</button>
     <button role="tab" id="tab-edit" aria-controls="page-edit" aria-selected="false" data-page="edit" data-i18n="nav.edit">Edit</button>
     <button role="tab" id="tab-library" aria-controls="page-library" aria-selected="false" data-page="library" data-i18n="nav.library">Library</button>
   </nav>
@@ -229,6 +230,97 @@
       <div id="song-jobs" class="jobs"></div>
       <div class="empty-state" id="song-empty">
         <p class="empty-title" data-i18n="song.empty">Your songs appear here.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-speech" class="page" role="tabpanel" aria-labelledby="tab-speech" hidden>
+    <form id="speech-form" class="panel form" novalidate>
+      <div class="panel-head">
+        <h1 class="panel-title" data-i18n="speech.title">New speech</h1>
+      </div>
+      <div id="speech-setup" class="tip" hidden>
+        <span data-i18n="speech.setup">Install the Japanese speech model in your terminal and accept its terms.</span>
+        <code id="speech-setup-command"></code>
+        <button id="speech-copy-setup" type="button" class="btn btn-sm" data-i18n="act.copy">Copy</button>
+      </div>
+      <p id="speech-env-error" class="form-error" role="alert" hidden></p>
+      <p id="speech-unsupported" class="hint" data-i18n="speech.unsupported" hidden>Speech generation requires an Apple Silicon Mac or Windows with an NVIDIA CUDA GPU.</p>
+      <div class="field">
+        <label for="speech-text" data-i18n="speech.text">Text (Japanese)</label>
+        <textarea id="speech-text" name="text" rows="5" maxlength="20000" lang="ja" aria-describedby="speech-text-hint" required></textarea>
+        <p id="speech-text-hint" class="hint" data-i18n="speech.textHint"></p>
+        <div class="chips" id="speech-examples" role="group" data-i18n-aria-label="gen.examples"></div>
+      </div>
+
+      <fieldset class="field">
+        <legend data-i18n="speech.voice">Voice</legend>
+        <div class="segmented" id="speech-source">
+          <label><input type="radio" name="source" value="caption" checked><span data-i18n="speech.src.caption">Describe a voice</span></label>
+          <label><input type="radio" name="source" value="saved"><span data-i18n="speech.src.saved">Saved voice</span></label>
+          <label><input type="radio" name="source" value="reference"><span data-i18n="speech.src.reference">Reference audio</span></label>
+        </div>
+        <div class="field" id="speech-caption-field">
+          <label class="sr-only" for="speech-caption" data-i18n="speech.captionLabel">Voice description</label>
+          <input id="speech-caption" name="voice_caption" type="text" lang="ja" maxlength="1000" data-i18n-placeholder="speech.captionPh">
+          <p class="hint" data-i18n="speech.captionHint"></p>
+        </div>
+        <div class="field" id="speech-saved-field" hidden>
+          <label class="sr-only" for="speech-voice" data-i18n="speech.src.saved">Saved voice</label>
+          <div class="inline">
+            <select id="speech-voice" name="voice"></select>
+            <button type="button" class="btn btn-sm btn-quiet" id="speech-voice-delete" data-i18n="speech.deleteVoice">Delete</button>
+          </div>
+          <p class="hint" id="speech-saved-hint"></p>
+        </div>
+        <div class="field" id="speech-ref-field" hidden>
+          <label class="sr-only" for="speech-ref" data-i18n="speech.src.reference">Reference audio</label>
+          <select id="speech-ref" name="reference_audio"></select>
+          <p class="hint" data-i18n="speech.refHint"></p>
+          <label class="check"><input type="checkbox" id="speech-consent" name="consent"><span data-i18n="speech.consent">I have the speaker's permission to use this voice.</span></label>
+        </div>
+      </fieldset>
+
+      <div class="field">
+        <label for="speech-style" data-i18n="speech.style">Speaking style (optional)</label>
+        <input id="speech-style" name="style_caption" type="text" lang="ja" maxlength="1000" data-i18n-placeholder="speech.stylePh">
+      </div>
+
+      <div class="field">
+        <label for="speech-precision" data-i18n="speech.precision">Precision</label>
+        <select id="speech-precision" name="precision" aria-describedby="speech-precision-hint"></select>
+        <p class="hint" id="speech-precision-hint" data-i18n="speech.precisionHint"></p>
+      </div>
+
+      <details class="advanced" id="speech-advanced">
+        <summary data-i18n="gen.advanced">Advanced</summary>
+        <div class="field"><label for="speech-seed" data-i18n="adv.seed">Seed</label><input id="speech-seed" name="seed" type="number" min="-1" step="1" inputmode="numeric" data-i18n-placeholder="adv.seedPh"></div>
+        <div class="field">
+          <label for="speech-title" data-i18n="gen.name">File name</label>
+          <input id="speech-title" name="title" type="text" maxlength="200" data-i18n-placeholder="gen.namePh">
+        </div>
+      </details>
+
+      <p id="speech-error" class="form-error" role="alert" hidden></p>
+      <div class="submit-row">
+        <fieldset class="field versions">
+          <legend data-i18n="gen.variations">Versions</legend>
+          <div class="segmented compact">
+            <label><input type="radio" name="variations" value="1" checked><span>1</span></label>
+            <label><input type="radio" name="variations" value="2"><span>2</span></label>
+            <label><input type="radio" name="variations" value="3"><span>3</span></label>
+            <label><input type="radio" name="variations" value="4"><span>4</span></label>
+          </div>
+        </fieldset>
+        <button id="speech-submit" type="submit" class="btn btn-primary btn-lg" data-i18n="speech.submit">Generate speech</button>
+      </div>
+      <p class="hint small" data-i18n="speech.ethics"></p>
+    </form>
+    <div class="results">
+      <div class="results-head"><h2 data-i18n="jobs.title">Results</h2></div>
+      <div id="speech-jobs" class="jobs"></div>
+      <div class="empty-state" id="speech-empty">
+        <p class="empty-title" data-i18n="speech.empty">Your speech appears here.</p>
       </div>
     </div>
   </section>

@@ -634,3 +634,154 @@ def test_static_types_do_not_depend_on_the_system(client):
     finally:
         for ext, t in before.items():
             mimetypes.add_type(t, ext)
+
+
+# ── speech page ──────────────────────────────────────────────────────────────
+from test_speech import synth  # noqa: E402,F401  (fake speech engine fixture)
+
+
+def test_speech_status(client, synth, monkeypatch):
+    from audio_studio_mcp import speech_setup
+    monkeypatch.setattr(speech_setup, "installed", lambda tier: tier == "16bit")
+    monkeypatch.setattr(speech_setup, "_mac", lambda: True)
+    monkeypatch.setattr(speech_setup, "resolve_precision", lambda v: "16bit" if v in (None, "auto") else v)
+    s = client.get("/api/status").json()["speech"]
+    assert s["supported"] and s["tiers"] == ["fp32", "16bit", "8bit"] and s["installed"] == ["16bit"]
+    assert s["auto"] == "16bit" and s["default"] == "16bit" and s["voices"] == [] and s["loaded"] is False
+    monkeypatch.setattr(speech_setup, "_mac", lambda: False)
+    monkeypatch.setattr(web, "_cuda", True)
+    assert client.get("/api/status").json()["speech"]["tiers"] == ["fp32", "16bit"]  # 8bit is Mac only
+
+
+def test_speech_status_on_unsupported_platforms(client, monkeypatch):
+    from audio_studio_mcp import speech_setup
+
+    def unsupported(_=None):
+        raise RuntimeError("Speech requires an Apple Silicon Mac or Windows with CUDA.")
+    monkeypatch.setattr(speech_setup, "resolve_precision", unsupported)
+    s = client.get("/api/status").json()["speech"]
+    from audio_studio_mcp import runtime
+    assert s["supported"] is False and s["setup_command"] == f"{runtime.run_command()} speech-setup"
+
+
+def test_speech_status_survives_bad_voice_files_and_env(client, synth, tmp_path, monkeypatch):
+    from audio_studio_mcp import speech_setup
+    from audio_studio_mcp.speech import voices
+    monkeypatch.setattr(speech_setup, "_mac", lambda: True)
+    folder = voices._folder()
+    folder.mkdir(parents=True)
+    (folder / "broken.npz").write_bytes(b"PK\x03\x04 not a zip")
+    import numpy as np
+    np.savez(folder / "foreign.npz", other=np.zeros(1))
+    voices.save("ok", np.zeros((2, 32), np.float32))
+    assert voices.list_names() == ["ok"]
+
+    def resolve(value):
+        if value is None:
+            raise ValueError("Unsupported speech precision '4bit' on darwin")
+        return "16bit"
+    monkeypatch.setattr(speech_setup, "resolve_precision", resolve)
+    r = client.get("/api/status")
+    assert r.status_code == 200
+    s = r.json()["speech"]
+    assert s["voices"] == ["ok"] and s["default"] == "16bit" and "4bit" in s["env_error"]
+
+
+def test_windows_without_cuda_is_unsupported(client, monkeypatch):
+    from audio_studio_mcp import speech_setup
+    monkeypatch.setattr(speech_setup, "_mac", lambda: False)
+    monkeypatch.setattr(speech_setup, "resolve_precision", lambda v: "16bit")
+    monkeypatch.setattr(web, "_cuda", False)
+    assert client.get("/api/status").json()["speech"]["supported"] is False
+    monkeypatch.setattr(web, "_cuda", True)
+    assert client.get("/api/status").json()["speech"]["supported"] is True
+
+
+def test_installed_needs_terms_receipt_and_files(tmp_path, monkeypatch):
+    import json as _json
+    from audio_studio_mcp import speech_setup
+    monkeypatch.setenv("AUDIO_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(speech_setup, "_mac", lambda: True)
+    assert not speech_setup.installed("16bit")
+    for asset in speech_setup.ASSETS:
+        speech_setup._path(asset).parent.mkdir(parents=True, exist_ok=True)
+        speech_setup._path(asset).write_bytes(b"x")
+    receipt = speech_setup._receipt("16bit")
+    receipt.write_text(_json.dumps({"accepted": speech_setup._identity("16bit")}), encoding="utf-8")
+    assert not speech_setup.installed("16bit")  # the converted 16-bit file is missing
+    (speech_setup._root() / "model-16bit.safetensors").write_bytes(b"x")
+    assert speech_setup.installed("16bit")
+    receipt.write_text(_json.dumps({"accepted": {**speech_setup._identity("16bit"), "terms": "old"}}), encoding="utf-8")
+    assert not speech_setup.installed("16bit")  # terms changed: accept again
+
+
+def test_speech_jobs_voices_and_library(client, fake, synth, tmp_path):
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {
+        "text": "[calm] こんにちは。", "voice_caption": "落ち着いた声", "seed": 7, "variations": 2}})
+    assert r.status_code == 202, r.text
+    job = wait_job(client, r.json()["id"])
+    assert job["status"] == "done", job
+    first = job["result"]["candidates"][0]["path"]
+
+    lib = client.get("/api/library?kind=speech").json()
+    assert lib["total"] == 2 and all(i["meta"]["kind"] == "speech" for i in lib["items"])
+    assert client.get("/api/library?kind=music").json()["total"] == 0
+    assert client.get("/api/library?q=落ち着いた").json()["total"] == 2  # captions are searchable
+
+    # save a voice from a result (by name or by absolute path in the output folder)
+    r = client.post("/api/jobs", json={"tool": "voices", "arguments": {
+        "action": "save", "name": "語り手", "reference_audio": [Path(first).name]}})
+    assert r.status_code == 202, r.text
+    assert wait_job(client, r.json()["id"])["status"] == "done"
+    assert client.get("/api/voices").json() == {"voices": ["語り手"]}
+    assert client.get("/api/status").json()["speech"]["voices"] == ["語り手"]
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {"text": "はい。", "voice": "語り手"}})
+    assert wait_job(client, r.json()["id"])["status"] == "done"
+
+    # replay from the library repeats the seed
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {"replay_from": first}})
+    replay = wait_job(client, r.json()["id"])
+    assert replay["status"] == "done" and replay["result"]["candidates"][0]["seed"] == 7
+
+    assert client.post("/api/voices/delete", json={"name": "語り手"}).json() == {"deleted": "語り手"}
+    assert client.get("/api/voices").json() == {"voices": []}
+    assert client.post("/api/voices/delete", json={"name": "語り手"}).status_code == 404
+    assert client.post("/api/voices/delete", json={}).status_code == 400
+
+
+def test_speech_references_must_be_in_the_output_folder(client, fake, synth, tmp_path):
+    outside = tmp_path / "elsewhere.wav"
+    post.write(outside, sine(1.0, 48000, channels=1), 48000, "wav")
+    cases = [
+        ("generate_speech", {"text": "はい。", "reference_audio": [str(outside)]}),
+        ("generate_speech", {"text": "はい。", "reference_audio": str(outside)}),
+        ("generate_speech", {"text": "はい。", "reference_audio": []}),
+        ("generate_speech", {"replay_from": str(outside)}),
+        ("voices", {"action": "save", "name": "x", "reference_audio": [str(outside)]}),
+        ("voices", {"action": "list"}),
+        ("voices", {"action": "delete", "name": "x"}),
+    ]
+    for tool, args in cases:
+        r = client.post("/api/jobs", json={"tool": tool, "arguments": args})
+        assert r.status_code == 422, (tool, args, r.text)
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {"replay_from": str(outside)}})
+    assert r.json()["fields"][0]["field"] == "replay_from"
+
+
+@pytest.mark.anyio
+async def test_page_replay_cannot_read_references_outside_the_output_folder(client, fake, synth, tmp_path):
+    # An MCP client may clone from anywhere; replaying that recording from the
+    # page would read the outside file again, so the page refuses it.
+    outside = tmp_path / "private.wav"
+    post.write(outside, sine(1.0, 48000, channels=1), 48000, "wav")
+    from test_server import call
+    made = await call("generate_speech", {"text": "はい。", "reference_audio": str(outside)})
+    path = made["candidates"][0]["path"]
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {"replay_from": path}})
+    assert r.status_code == 422 and r.json()["fields"][0]["field"] == "replay_from", r.text
+    # a reference inside the output folder replays fine
+    inside = server.OUTPUT_DIR / "ref.wav"
+    post.write(inside, sine(1.0, 48000, channels=1), 48000, "wav")
+    made = await call("generate_speech", {"text": "はい。", "reference_audio": str(inside)})
+    r = client.post("/api/jobs", json={"tool": "generate_speech", "arguments": {"replay_from": made["candidates"][0]["path"]}})
+    assert wait_job(client, r.json()["id"])["status"] == "done"

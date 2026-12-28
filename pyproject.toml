@@ -26,9 +26,11 @@ dependencies = [
     "numpy>=1.24",
     "pydantic>=2",
     "soundfile>=0.12",
+    "soxr>=0.5; sys_platform == 'win32' or (sys_platform == 'darwin' and platform_machine == 'arm64')",
     # The model runtime comes with the package on the two supported platforms,
     # so `uvx audio-studio-mcp` needs no extras (MCP registries can't pass them).
     # Apple Silicon: MLX (same as the mlx extra).
+    "tokenizers>=0.21; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx>=0.30; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sentencepiece>=0.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "huggingface_hub>=0.20; sys_platform == 'darwin' and platform_machine == 'arm64'",
@@ -93,6 +95,16 @@ torchaudio = [{ index = "pytorch-cu126", marker = "sys_platform == 'win32' or (s
 
 [dependency-groups]
 dev = ["pytest>=8"]
+# The PyTorch reference implementation of Japanese speech (Irodori-TTS) on Apple Silicon,
+# for the golden-sample tests and scripts/speech_parity.py: `uv sync --group speech-reference`.
+# Windows has these in its base dependencies. torch 2.10 is the version upstream runs;
+# 2.7.1 lacks an MPS kernel the duration predictor uses.
+speech-reference = [
+    "torch==2.10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "torchaudio==2.10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "transformers>=5.8.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "safetensors>=0.7.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [build-system]
 requires = ["hatchling", "hatch-fancy-pypi-readme>=24"]

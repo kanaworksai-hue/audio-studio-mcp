@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -106,7 +107,8 @@ def _free_port() -> int:
 def web(tmp_path_factory):
     out = tmp_path_factory.mktemp("web-out")
     port = _free_port()
-    env = {**os.environ, "AUDIO_STUDIO_OUTPUT_DIR": str(out), "FAKE_DELAY": "1.5", "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "AUDIO_STUDIO_OUTPUT_DIR": str(out), "FAKE_DELAY": "1.5", "PYTHONUNBUFFERED": "1",
+           "AUDIO_STUDIO_HOME": str(tmp_path_factory.mktemp("web-home"))}
     proc = subprocess.Popen([sys.executable, str(TESTS / "fake_web_server.py"), "--web", str(port), "--no-browser"],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
@@ -647,5 +649,113 @@ def test_song_memory_advisory_leaves_setup_and_generation_available(web, browser
             playwright.expect(page.locator("#song-submit")).to_be_enabled()
         else:
             playwright.expect(page.locator("#song-setup")).to_be_visible()
+    finally:
+        page.close()
+
+
+def _speak(page, text=None, versions="1"):
+    if text is None:
+        page.locator("#speech-examples .chip").first.click()
+    else:
+        page.fill("#speech-text", text)
+    page.click(f"#speech-form label:has(input[name=variations][value='{versions}'])")
+    before = page.locator("#speech-jobs .job[data-status=done]").count()
+    page.click("#speech-submit")
+    playwright.expect(page.locator("#speech-jobs .job[data-status=done]")).to_have_count(before + 1, timeout=20000)
+
+
+def test_speech_flow(web, browser, shots):
+    errors: list[str] = []
+    page = _page(browser, web, "en", "light", errors)
+    page.click("#tab-speech")
+    assert page.evaluate("location.hash") == "#speech"
+    playwright.expect(page.locator("#speech-setup")).to_be_hidden()
+    playwright.expect(page.locator("#speech-submit")).to_be_enabled()
+    # empty text is refused before queueing
+    page.click("#speech-submit")
+    playwright.expect(page.locator("#speech-error")).to_be_visible()
+    assert page.locator("#speech-text").get_attribute("aria-invalid") == "true"
+
+    # an example fills a delivery tag and a Japanese voice caption
+    _speak(page, versions="2")
+    job = page.locator("#speech-jobs .job").first
+    assert job.locator(".cand").count() == 2
+    assert "[calm, measured narration]" in job.locator(".job-prompt").inner_text()
+    assert "落ち着いた" in job.locator(".job-sub").inner_text()
+
+    # save the first take as a voice, then speak with it
+    page.once("dialog", lambda d: d.accept("Narrator"))
+    job.locator(".cand").first.get_by_role("button", name="Save as voice").click()
+    playwright.expect(page.locator("#speech-jobs .job[data-tool=voices][data-status=done]")).to_have_count(1, timeout=20000)
+    page.click("#speech-form label:has(input[name=source][value=saved])")
+    playwright.expect(page.locator("#speech-voice option[value=Narrator]")).to_have_count(1, timeout=8000)
+    _speak(page, "[warm, friendly] こんにちは。今日もよろしくお願いします。")
+    assert "Narrator" in page.locator("#speech-jobs .job[data-tool=generate_speech]").first.locator(".job-sub").inner_text()
+
+    # a reference clip needs the consent box
+    page.click("#speech-form label:has(input[name=source][value=reference])")
+    playwright.expect(page.locator("#speech-ref option")).not_to_have_count(0)
+    page.click("#speech-submit")
+    playwright.expect(page.locator("#speech-error")).to_contain_text("permission")
+    page.check("#speech-consent")
+    _speak(page, "[calm] 参照音声のテストです。")
+    page.click("#speech-form label:has(input[name=source][value=caption])")
+    _check(page, "en/light/speech")
+    page.screenshot(path=str(shots / "speech-flow.png"), full_page=True)
+
+    # the library filters speech and replays it with its recorded seed
+    page.click("#tab-library")
+    page.locator("#lib-kinds .chip", has_text="Speech").click()
+    playwright.expect(page.locator(".item")).to_have_count(4, timeout=8000)
+    item = page.locator(".item").first
+    item.locator("button[aria-expanded]").click()
+    assert "Precision" in item.locator(".item-details").inner_text()
+    item.locator("summary.menu-btn").click()
+    item.get_by_role("menuitem", name="Regenerate (same seed)").click()
+    assert page.evaluate("location.hash") == "#speech"
+    replay = page.locator("#speech-jobs .job").first
+    playwright.expect(replay.locator(".job-prompt")).to_contain_text("Replay of")
+    playwright.expect(replay).to_have_attribute("data-status", "done", timeout=20000)
+
+    # delete the saved voice
+    page.click("#speech-form label:has(input[name=source][value=saved])")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#speech-voice-delete")
+    playwright.expect(page.locator("#speech-voice option[value=Narrator]")).to_have_count(0, timeout=8000)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("lang", LANGS)
+def test_speech_languages_and_themes(web, browser, shots, lang, theme):
+    errors: list[str] = []
+    page = _page(browser, web, lang, theme, errors)
+    page.goto(web + "/#speech")
+    page.wait_for_selector("#model-state[data-state]")
+    if not page.locator("#speech-jobs .job").count():
+        _speak(page, versions="2")
+    page.click("#speech-advanced summary")
+    _check(page, f"{lang}/{theme}/speech")
+    page.screenshot(path=str(shots / f"speech-{lang}-{theme}.png"), full_page=True)
+    assert not errors, errors
+
+
+def test_speech_setup_prompt_when_not_installed(web, browser):
+    page = browser.new_page()
+
+    def missing(route):
+        response = route.fetch()
+        status = response.json()
+        status["speech"].update(installed=[], voices=[])
+        route.fulfill(response=response, json=status)
+
+    try:
+        page.route("**/api/status", missing)
+        page.goto(web + "/#speech")
+        playwright.expect(page.locator("#speech-setup")).to_be_visible()
+        playwright.expect(page.locator("#speech-setup-command")).to_have_text(re.compile(r"audio-studio-mcp\"? speech-setup$"))
+        playwright.expect(page.locator("#speech-submit")).to_be_disabled()
+        page.select_option("#speech-precision", "fp32")
+        playwright.expect(page.locator("#speech-setup-command")).to_have_text(re.compile(r" speech-setup --precision fp32$"))
     finally:
         page.close()

@@ -507,6 +507,13 @@ Si terminaste usando algún sonido creado con Audio Studio, haz clic en **⭐ St
 
 Otras formas de ayudar: [abre un issue](https://github.com/kanaworksai-hue/audio-studio-mcp/issues) para reportar un error o proponer una idea, o comparte en X un sonido que hayas creado y etiqueta a [@KanaWorks_AI](https://x.com/KanaWorks_AI).
 
+## 🧩 Más herramientas gratuitas de KanaWorks
+
+<a href="https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.es.md"><img src="https://raw.githubusercontent.com/kanaworksai-hue/kanaworks-blender-addons/main/docs/assets/banner-es.jpg" width="640" alt="KanaWorks Blender Add-ons"></a>
+
+- **[KanaWorks Blender Add-ons](https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.es.md)**: 8 complementos gratuitos y de código abierto que convierten el 3D en cómics, pinturas, dibujos a tinta, muñecos de ganchillo o fondos de anime con un clic.
+- **[Effekseer VFX Skill](https://github.com/kanaworksai-hue/effekseer-vfx-skill)**: efectos para juegos en Godot y Unity; solo pídeselo a tu agente de IA.
+
 ## 🛠️ Desarrollo
 
 ```bash

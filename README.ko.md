@@ -507,6 +507,13 @@ Audio Studio로 만든 소리를 실제로 쓰게 되셨다면, [저장소 페�
 
 다른 방법으로도 도울 수 있습니다. 버그나 아이디어가 있으면 [이슈를 남겨 주세요](https://github.com/kanaworksai-hue/audio-studio-mcp/issues). X에 직접 만든 소리를 올리고 [@KanaWorks_AI](https://x.com/KanaWorks_AI)를 태그해 주셔도 좋습니다.
 
+## 🧩 KanaWorks의 다른 무료 도구
+
+<a href="https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.ko.md"><img src="https://raw.githubusercontent.com/kanaworksai-hue/kanaworks-blender-addons/main/docs/assets/banner-ko.jpg" width="640" alt="KanaWorks Blender Add-ons"></a>
+
+- **[KanaWorks Blender Add-ons](https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.ko.md)**: 클릭 한 번으로 3D를 만화, 손그림, 펜화, 손뜨개 인형, 애니메이션 배경으로 바꿔 주는 무료 오픈소스 애드온 8가지입니다.
+- **[Effekseer VFX Skill](https://github.com/kanaworksai-hue/effekseer-vfx-skill)**: AI 에이전트에게 부탁하면 Godot과 Unity용 게임 이펙트를 만들어 줍니다.
+
 ## 🛠️ 개발
 
 ```bash

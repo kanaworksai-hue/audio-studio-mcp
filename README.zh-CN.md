@@ -514,6 +514,13 @@ Windows + RTX 3060 12 GB，medium 模型：
 
 其他支持方式：遇到问题或有新想法，欢迎[提 Issue](https://github.com/kanaworksai-hue/audio-studio-mcp/issues)；也欢迎在 X 上分享你做的声音，并 @[KanaWorks_AI](https://x.com/KanaWorks_AI)。
 
+## 🧩 KanaWorks 的其他免费工具
+
+<a href="https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.zh-CN.md"><img src="https://raw.githubusercontent.com/kanaworksai-hue/kanaworks-blender-addons/main/docs/assets/banner-zh.jpg" width="640" alt="KanaWorks Blender Add-ons"></a>
+
+- **[KanaWorks Blender Add-ons](https://github.com/kanaworksai-hue/kanaworks-blender-addons/blob/main/README.zh-CN.md)**：一键把 3D 变成漫画、手绘画、钢笔线稿、钩针玩偶或动画背景，共 8 款，免费开源。
+- **[Effekseer VFX Skill](https://github.com/kanaworksai-hue/effekseer-vfx-skill)**：对 AI 智能体说一句，就能做出 Godot 和 Unity 用的游戏特效。
+
 ## 🛠️ 开发
 
 ```bash
